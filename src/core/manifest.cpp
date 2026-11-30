@@ -4,6 +4,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <set>
+#include <utility>
 
 #include "core/json.h"
 #include "core/sha256.h"
@@ -445,6 +446,11 @@ int CompareVersions(std::string_view a, std::string_view b) {
         }
         return true;
     };
+    auto split_suffix = [](std::string_view part) {
+        const std::size_t dash = part.find('-');
+        if (dash == std::string_view::npos) return std::pair<std::string_view, std::string_view>{part, {}};
+        return std::pair<std::string_view, std::string_view>{part.substr(0, dash), part.substr(dash + 1)};
+    };
     std::size_t ai = 0, bi = 0;
     for (int index = 0; index < 8; ++index) {
         std::string_view ap, bp;
@@ -459,10 +465,22 @@ int CompareVersions(std::string_view a, std::string_view b) {
             bi = dot == std::string_view::npos ? b.size() + 1 : dot + 1;
         }
         if (ap.empty() && bp.empty()) return 0;
+        const auto [aMain, aSuffix] = split_suffix(ap);
+        const auto [bMain, bSuffix] = split_suffix(bp);
         long long an = 0, bn = 0;
-        const bool aNumeric = numeric(ap, an), bNumeric = numeric(bp, bn);
+        const bool aNumeric = numeric(aMain, an), bNumeric = numeric(bMain, bn);
         if (aNumeric && bNumeric) {
             if (an != bn) return an < bn ? -1 : 1;
+            if (aSuffix.empty() && bSuffix.empty()) continue;
+            if (aSuffix.empty()) return -1;
+            if (bSuffix.empty()) return 1;
+            long long as = 0, bs = 0;
+            if (numeric(aSuffix, as) && numeric(bSuffix, bs)) {
+                if (as != bs) return as < bs ? -1 : 1;
+            } else {
+                const int cmp = aSuffix.compare(bSuffix);
+                if (cmp != 0) return cmp < 0 ? -1 : 1;
+            }
         } else {
             const int cmp = ap.compare(bp);
             if (cmp != 0) return cmp < 0 ? -1 : 1;

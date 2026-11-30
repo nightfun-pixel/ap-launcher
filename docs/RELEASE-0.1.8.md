@@ -39,15 +39,18 @@ the patch archive layout, and nothing in this build installs itself.
   hash, keeps `E_RESTORE_PARTIAL` and the old wording.
 - Version `0.1.8` in `src/core/version.h` and `CMakeLists.txt`; the User-Agent string follows the
   constant.
+- `CompareVersions` splits an optional `-N` suffix and compares it numerically, so
+  `2026.11.30-10` is newer than `2026.11.30-9`. The old string compare read `"30-10" < "30-9"`,
+  hid the r9d update behind a "reinstall" label and never offered it.
 
 ## Artifact
 
-No release was published for this build. Nothing was pushed, tagged or uploaded; `studio/` and the
-game tree were not touched.
+The source is committed as `4a09c71`. The release binary was rebuilt cleanly after that commit; the
+PE timestamp is not reproducible, so the published hash is the one below. Nothing was uploaded.
 
 | File | Size | SHA-256 |
 | --- | ---: | --- |
-| `dist\BLUEWARD.exe` | 5,136,384 | `0c99447641e798105d2c20b6350091efa6333a8521007b7f36b794915290ebcb` |
+| `dist\BLUEWARD.exe` | 5,136,896 | `9156db861f6e39ae8e27cf8790a858216b6a6a77c9cdd8a62502cf1a50861934` |
 
 File version resource: `0.1.8` (FileVersion and ProductVersion).
 
@@ -63,7 +66,7 @@ the next successful install writes schema 2.
 
 | Check | Result |
 | --- | --- |
-| `build.cmd` (clean Release build, then `blueward_tests.exe`) | 1325 checks, 0 failed |
+| `build.cmd` (clean Release build, then `blueward_tests.exe`) | 1331 checks, 0 failed |
 | `ctest --test-dir build --output-on-failure` | `core` passed, 1/1, 5.69 s |
 | Revision detection against the installed 3283940 client (read-only probe, no window) | `3283940`, `Delta`, five packages |
 | `BLUEWARD.exe` byte scan for compiled revisions | `3075915`, `3219598`, `3273853` absent |
@@ -74,6 +77,7 @@ The new cases are in `tests/test_manifest.cpp`, `tests/test_backup.cpp` and `tes
 | --- | --- |
 | 5, 6, 7, 8, 10, 11, 12, 16 payload manifests | the parser accepts every count in range and keeps entry order |
 | 17 payloads | `E_MANIFEST_SCHEMA` |
+| `2026.11.30-10` vs `2026.11.30-9`, `-2` vs `-10`, bare vs `-1` | the numeric suffix is newer, not a string compare |
 | bad source (`bad name`, `.hidden`, `-lead`, `a/b`, empty, 65 characters) | `E_MANIFEST_SOURCE` |
 | duplicate source (`vstring.bytes` twice, `VSTRING.bytes` against `vstring.bytes`) | `E_MANIFEST_SOURCE` |
 | 11-payload install and restore | every original lands in `originals\<revision>\` and no sibling is created |

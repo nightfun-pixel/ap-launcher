@@ -356,6 +356,12 @@ void RunManifestTests() {
         CHECK(blueward::CompareVersions("1.0.9", "1.0.10") < 0);
         CHECK(blueward::CompareVersions("0.1.0", "0.1.0") == 0);
         CHECK(blueward::CompareVersions("1.2", "1.2.0") == 0);
+        CHECK(blueward::CompareVersions("2026.11.30-10", "2026.11.30-9") > 0);
+        CHECK(blueward::CompareVersions("2026.11.30-9", "2026.11.30-10") < 0);
+        CHECK(blueward::CompareVersions("2026.11.30-2", "2026.11.30-10") < 0);
+        CHECK(blueward::CompareVersions("2026.11.30", "2026.11.30-1") < 0);
+        CHECK(blueward::CompareVersions("2026.11.30-1", "2026.11.30") > 0);
+        CHECK(blueward::CompareVersions("2026.11.30-10", "2026.11.30-10") == 0);
         CHECK(blueward::IsNumericVersion("1.0.2"));
         CHECK(!blueward::IsNumericVersion("1.0"));
         CHECK(!blueward::IsNumericVersion("01.0.0"));
