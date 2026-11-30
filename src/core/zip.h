@@ -41,7 +41,7 @@ private:
 };
 
 // Opens `zipPath`, requires every entry to be one of `allowed` (exactly, at the root, no folders),
-// requires every allowed name to be present, and writes the files into `destDir`. A sixth entry is
+// requires every allowed name to be present, and writes the files into `destDir`. An extra entry is
 // validated and ignored (SPEC FR-41).
 bool ExtractAllowed(const std::wstring& zipPath, const std::vector<std::string>& allowed, const std::wstring& destDir,
                     std::string& error, std::string* code = nullptr);

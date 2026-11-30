@@ -84,12 +84,16 @@ bool App::Init(HINSTANCE instance) {
         }
     }
     view_.launcherVersion = kBluewardVersionW;
+    if (!config_.gamePath.empty() && IsGameDir(config_.gamePath)) {
+        const int migrated = MigrateOriginals(config_.gamePath, stateDir_);
+        if (migrated > 0) LogInfo(L"резервные копии .apbak перенесены в состояние: " + std::to_wstring(migrated));
+    }
     view_.page = ui::Page::Main;
     RefreshState();
     const std::wstring gameDir = config_.gamePath;
     if (!gameDir.empty()) {
         std::wstring journal;
-        if (FindUnfinishedJournal(gameDir, backupsDir_, journal)) {
+        if (FindUnfinishedJournal(gameDir, stateDir_, backupsDir_, journal)) {
             view_.unfinished = true;
             view_.status = msg::FromUtf8(msg::kUnfinished);
             LogWarn(L"найден незавершённый журнал: " + journal);
@@ -439,7 +443,7 @@ void App::RecoverUnfinished() {
         auto* result = new JobResult();
         std::wstring message;
         std::string code;
-        const bool ok = RecoverJournal(gameDir, backupsDir_, [] { return GameProcessesRunning(IsProcessRunning); }, message, &code);
+        const bool ok = RecoverJournal(gameDir, stateDir_, backupsDir_, [] { return GameProcessesRunning(IsProcessRunning); }, message, &code);
         result->ok = ok;
         result->code = code;
         result->message = message;

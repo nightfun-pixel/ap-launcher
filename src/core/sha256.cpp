@@ -12,17 +12,17 @@ namespace {
 
 class Hasher {
 public:
-    Hasher() {
-        BCRYPT_ALG_HANDLE algorithm = nullptr;
-        if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) != 0) return;
-        algorithm_ = algorithm;
+    explicit Hasher(LPCWSTR algorithm) {
+        BCRYPT_ALG_HANDLE provider = nullptr;
+        if (BCryptOpenAlgorithmProvider(&provider, algorithm, nullptr, 0) != 0) return;
+        algorithm_ = provider;
         DWORD objectLength = 0, got = 0;
-        if (BCryptGetProperty(algorithm, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PUCHAR>(&objectLength), sizeof objectLength, &got, 0) != 0 ||
-            BCryptGetProperty(algorithm, BCRYPT_HASH_LENGTH, reinterpret_cast<PUCHAR>(&digestLength_), sizeof digestLength_, &got, 0) != 0)
+        if (BCryptGetProperty(algorithm_, BCRYPT_OBJECT_LENGTH, reinterpret_cast<PUCHAR>(&objectLength), sizeof objectLength, &got, 0) != 0 ||
+            BCryptGetProperty(algorithm_, BCRYPT_HASH_LENGTH, reinterpret_cast<PUCHAR>(&digestLength_), sizeof digestLength_, &got, 0) != 0)
             return;
         object_.resize(objectLength);
         BCRYPT_HASH_HANDLE hash = nullptr;
-        if (BCryptCreateHash(algorithm, &hash, object_.data(), objectLength, nullptr, 0, 0) == 0) hash_ = hash;
+        if (BCryptCreateHash(algorithm_, &hash, object_.data(), objectLength, nullptr, 0, 0) == 0) hash_ = hash;
     }
     ~Hasher() {
         if (hash_) BCryptDestroyHash(hash_);
@@ -68,21 +68,9 @@ private:
     std::vector<unsigned char> object_;
 };
 
-}  // namespace
-
-bool Sha256Bytes(const void* data, std::size_t size, std::string& hex) {
-    hex.clear();
-    Hasher hasher;
-    if (!hasher.ok()) return false;
-    hasher.Update(data, size);
-    hex = hasher.FinishHex();
-    return hex.size() == 64;
-}
-
-bool Sha256String(std::string_view text, std::string& hex) { return Sha256Bytes(text.data(), text.size(), hex); }
-
-bool Sha256File(const std::wstring& path, std::string& hex, const std::function<bool(std::uint64_t, std::uint64_t)>& progress,
-                std::string& error) {
+// Shared by SHA-256 and MD5: the digest algorithm differs, the file walk does not.
+bool HashFile(const std::wstring& path, LPCWSTR algorithm, std::size_t hexLength, std::string& hex,
+              const std::function<bool(std::uint64_t, std::uint64_t)>& progress, std::string& error) {
     hex.clear();
     HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
     if (file == INVALID_HANDLE_VALUE) {
@@ -91,10 +79,10 @@ bool Sha256File(const std::wstring& path, std::string& hex, const std::function<
     }
     LARGE_INTEGER size{};
     GetFileSizeEx(file, &size);
-    Hasher hasher;
+    Hasher hasher(algorithm);
     if (!hasher.ok()) {
         CloseHandle(file);
-        error = "cannot start SHA-256";
+        error = "cannot start the digest";
         return false;
     }
     std::vector<unsigned char> buffer(1u << 20);
@@ -119,16 +107,48 @@ bool Sha256File(const std::wstring& path, std::string& hex, const std::function<
     CloseHandle(file);
     if (!ok) return false;
     hex = hasher.FinishHex();
-    if (hex.size() != 64) {
-        error = "SHA-256 failed";
+    if (hex.size() != hexLength) {
+        error = "the digest failed";
         return false;
     }
     return true;
 }
 
+}  // namespace
+
+bool Sha256Bytes(const void* data, std::size_t size, std::string& hex) {
+    hex.clear();
+    Hasher hasher(BCRYPT_SHA256_ALGORITHM);
+    if (!hasher.ok()) return false;
+    hasher.Update(data, size);
+    hex = hasher.FinishHex();
+    return hex.size() == 64;
+}
+
+bool Sha256String(std::string_view text, std::string& hex) { return Sha256Bytes(text.data(), text.size(), hex); }
+
+bool Sha256File(const std::wstring& path, std::string& hex, const std::function<bool(std::uint64_t, std::uint64_t)>& progress,
+                std::string& error) {
+    return HashFile(path, BCRYPT_SHA256_ALGORITHM, 64, hex, progress, error);
+}
+
 bool Sha256File(const std::wstring& path, std::string& hex) {
     std::string error;
     return Sha256File(path, hex, nullptr, error);
+}
+
+bool Md5String(std::string_view text, std::string& hex) {
+    hex.clear();
+    Hasher hasher(BCRYPT_MD5_ALGORITHM);
+    if (!hasher.ok()) return false;
+    hasher.Update(text.data(), text.size());
+    hex = hasher.FinishHex();
+    return hex.size() == 32;
+}
+
+bool Md5File(const std::wstring& path, std::string& hex) {
+    std::string error;
+    return HashFile(path, BCRYPT_MD5_ALGORITHM, 32, hex, nullptr, error);
 }
 
 bool IsSha256Hex(std::string_view value) {

@@ -1,7 +1,8 @@
 #pragma once
 // The patch installer: plan, gate, backup, journal, atomic commit, rollback and restore.
-// SPEC §5–§7 are normative. Every target gets a sibling `<target>.apbak`; the durable state is
-// %LOCALAPPDATA%\BLUEWARD\install.json; the crash journal is under backups\<timestamp>\.
+// SPEC §5–§7 are normative. Every original is stored outside the game tree in
+// <state>\originals\<revision>\<basename>.apbak with an index.json; the durable state is
+// %LOCALAPPDATA%\BLUEWARD\install.json (schema 2); the crash journal is under backups\<timestamp>\.
 
 #include <windows.h>
 
@@ -20,7 +21,8 @@ struct ResolvedFile {
     std::string source, target;
     std::wstring targetPath;  // resolved absolute path (exact or fallback)
     std::wstring exactPath;   // canonical exact path named by the manifest
-    std::wstring backupPath;
+    std::wstring backupPath;  // state-folder slot, or the legacy sibling during recovery
+    std::string backupRel;    // <revision>\<basename>.apbak, as stored in install.json and the journal
     std::string resolvedVia;  // exact, fallback-a, fallback-b, missing
     std::string beforeSha256, sha256;
     std::uint64_t beforeSize = 0, size = 0;
@@ -91,12 +93,18 @@ bool RestoreInstall(const std::wstring& gameDir, const std::wstring& stateRoot, 
                     std::wstring& message, std::string* code = nullptr);
 // Informational success with code E_RESTORE_NONE when nothing is installed.
 
+// Copies legacy sibling `<target>.apbak` files into the state folder and records them in
+// index.json. Read-only with respect to the game; the sibling is never deleted. Idempotent;
+// returns the number of originals copied.
+int MigrateOriginals(const std::wstring& gameDir, const std::wstring& stateRoot);
+
 bool InstalledVersion(const std::wstring& stateRoot, std::string& version, std::wstring* installedAt = nullptr);
 bool HasInstallState(const std::wstring& stateRoot);
 
-bool FindUnfinishedJournal(const std::wstring& gameDir, const std::wstring& backupsRoot, std::wstring& journalDir);
-bool RecoverJournal(const std::wstring& gameDir, const std::wstring& backupsRoot, const RunningProbe& gameRunning, std::wstring& message,
-                    std::string* code = nullptr);
+bool FindUnfinishedJournal(const std::wstring& gameDir, const std::wstring& stateRoot, const std::wstring& backupsRoot,
+                           std::wstring& journalDir);
+bool RecoverJournal(const std::wstring& gameDir, const std::wstring& stateRoot, const std::wstring& backupsRoot,
+                    const RunningProbe& gameRunning, std::wstring& message, std::string* code = nullptr);
 
 std::wstring InstallStatePath(const std::wstring& stateRoot);
 std::wstring JournalDir(const std::wstring& backupsRoot);  // unique backups\<timestamp>

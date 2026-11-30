@@ -5,17 +5,23 @@
 
 #include <algorithm>
 #include <cwchar>
+#include <fstream>
 #include <set>
 
 #include "core/fileio.h"
 #include "core/json.h"
 #include "core/log.h"
 #include "core/manifest.h"
+#include "core/sha256.h"
 #include "core/text.h"
 
 namespace blueward {
 
 namespace {
+
+// A package folder holds one or two manifests. The cap keeps a pathological directory a bounded
+// refusal rather than an unbounded scan.
+constexpr std::size_t kMaxPackageFiles = 64;
 
 std::wstring Trim(std::wstring value) {
     while (!value.empty() && (value.front() == L' ' || value.front() == L'\t' || value.front() == L'"')) value.erase(value.begin());
@@ -145,6 +151,68 @@ bool ParseReleaseFile(const std::wstring& name, const wchar_t* extension, Releas
     return true;
 }
 
+// The first `limit` bytes of a file. ReadFileBytes refuses anything above its cap, and a delta
+// manifest may be tens of megabytes, so the header probe needs its own bounded read.
+bool ReadFilePrefix(const std::wstring& path, std::size_t limit, std::string& out) {
+    out.clear();
+    std::ifstream file(path, std::ios::binary);
+    if (!file) return false;
+    out.resize(limit);
+    file.read(out.data(), static_cast<std::streamsize>(limit));
+    out.resize(static_cast<std::size_t>(file.gcount()));
+    return true;
+}
+
+// A `0release_<pkg>_<rev>.bytes` file is a YooAsset 2.3.1 binary manifest: "OOY\0", a u16-length
+// file version, three flags, two i32 settings, then u16-length pipeline, package, revision and note
+// strings. Package and revision repeat the file name, so a renamed or rewritten file is not
+// trusted as a revision source. The body is not parsed: the client's serializer differs from stock
+// YooAsset after the note, which is why only the header is checked here.
+bool ManifestHeaderMatches(const std::wstring& path, const ReleaseFile& parsed) {
+    std::string head;
+    if (!ReadFilePrefix(path, 512, head)) return false;
+    if (head.size() < 4 || head[0] != 'O' || head[1] != 'O' || head[2] != 'Y' || head[3] != '\0') return false;
+    std::size_t at = 4;
+    auto readString = [&](std::string& value) {
+        if (at + 2 > head.size()) return false;
+        const std::size_t length = static_cast<std::size_t>(static_cast<unsigned char>(head[at])) |
+                                   (static_cast<std::size_t>(static_cast<unsigned char>(head[at + 1])) << 8);
+        at += 2;
+        if (at + length > head.size()) return false;
+        value.assign(head, at, length);
+        at += length;
+        return true;
+    };
+    std::string version, pipeline, package, revision, note;
+    if (!readString(version) || version.empty()) return false;
+    // Shape, not a pinned value: a YooAsset bump must not make every manifest unrecognised.
+    for (const char c : version)
+        if (!((c >= '0' && c <= '9') || c == '.')) return false;
+    if (at + 11 > head.size()) return false;
+    at += 11;  // three bools, OutputNameStyle, BuildBundleType
+    if (!readString(pipeline) || !readString(package) || !readString(revision) || !readString(note)) return false;
+    return package == Narrow(parsed.package) && revision == Narrow(parsed.revision);
+}
+
+// The 32 hex characters beside a manifest are the MD5 of its bytes. Both the shape and the digest
+// are checked, so a leftover or swapped `.hash` cannot promote a half-written manifest. This costs
+// one sequential pass over the package manifests (about 60 MB on the 3283940 tree).
+bool ManifestHashMatches(const std::wstring& bytesPath) {
+    std::wstring hashPath = bytesPath;
+    hashPath.replace(hashPath.size() - 6, 6, L".hash");
+    std::string text;
+    if (!ReadFileBytes(hashPath, text, 64)) return false;
+    while (!text.empty() && (text.back() == '\r' || text.back() == '\n' || text.back() == ' ' || text.back() == '\t')) text.pop_back();
+    if (text.size() != 32) return false;
+    for (const char c : text) {
+        const bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+        if (!hex) return false;
+    }
+    std::string digest;
+    if (!Md5File(bytesPath, digest)) return false;
+    return LowerHex(text) == digest;
+}
+
 std::vector<std::wstring> PackageDirs(const std::wstring& root) {
     std::vector<std::wstring> packages;
     WIN32_FIND_DATAW data{};
@@ -169,7 +237,7 @@ std::vector<std::wstring> FilesWithPattern(const std::wstring& dir, const wchar_
     do {
         if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) continue;
         files.push_back(dir + L"\\" + data.cFileName);
-        if (files.size() > 2) break;
+        if (files.size() >= kMaxPackageFiles) break;
     } while (FindNextFileW(find, &data));
     FindClose(find);
     return files;
@@ -217,6 +285,10 @@ bool BuiltinCandidates(const std::wstring& root, std::vector<RevisionCandidate>&
     return true;
 }
 
+// A package may keep several manifests: the game writes the new one beside the previous revision
+// and only deletes it later, which is what the 3283940 update did in raw_base_package. The highest
+// valid revision wins. A file that fails its name, `.hash` or header check still refuses the whole
+// tree, so a half-written manifest can never promote a made-up revision.
 bool DeltaCandidates(const std::wstring& root, std::vector<RevisionCandidate>& out) {
     if (!DirExists(root)) return true;
     for (const std::wstring& package : PackageDirs(root)) {
@@ -224,10 +296,19 @@ bool DeltaCandidates(const std::wstring& root, std::vector<RevisionCandidate>& o
         if (!DirExists(dir)) continue;
         const std::vector<std::wstring> files = FilesWithPattern(dir, L"0release_*.bytes");
         if (files.empty()) continue;
-        if (files.size() != 1) return false;
-        ReleaseFile parsed;
-        if (!ParseReleaseFile(BaseName(files[0]), L".bytes", parsed) || parsed.package != package) return false;
-        out.push_back({parsed.revision, package, RevisionSource::Delta});
+        if (files.size() >= kMaxPackageFiles) return false;  // the scan is capped; refuse rather than guess
+        bool found = false;
+        ReleaseFile best;
+        for (const std::wstring& file : files) {
+            ReleaseFile parsed;
+            if (!ParseReleaseFile(BaseName(file), L".bytes", parsed) || parsed.package != package) return false;
+            if (!ManifestHeaderMatches(file, parsed) || !ManifestHashMatches(file)) return false;
+            if (!found || CompareRevision(parsed.revision, best.revision) > 0) {
+                best = parsed;
+                found = true;
+            }
+        }
+        if (found) out.push_back({best.revision, package, RevisionSource::Delta});
     }
     return true;
 }

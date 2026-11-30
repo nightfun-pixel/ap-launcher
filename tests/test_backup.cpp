@@ -2,6 +2,7 @@
 #include "helpers.h"
 
 #include <string>
+#include <vector>
 
 #include "core/backup.h"
 #include "core/fileio.h"
@@ -64,6 +65,64 @@ void RunBackupTests() {
         std::string error;
         bool created = false;
         CHECK(!blueward::BackupOnce(target, backup, created, error));
+        CHECK(!error.empty());
+    }
+    {
+        // Originals live at <state>\originals\<revision>\<basename>.apbak, never in the game tree.
+        const std::wstring state = testutil::Path(L"originals-path");
+        std::wstring slot;
+        std::string error;
+        CHECK(blueward::OriginalsPath(state, "3283940", "AzurPromiliaJP_Data/.res/raw_base_package/BundleFiles/heq.r", slot, error));
+        CHECK(slot == state + L"\\originals\\3283940\\heq.r.apbak");
+        std::string relative;
+        CHECK(blueward::OriginalsRelative("3283940", "AzurPromiliaJP_Data/.res/x/y.r", relative, error));
+        CHECK(relative == "3283940\\y.r.apbak");
+        CHECK(!blueward::OriginalsPath(state, "../x", "AzurPromiliaJP_Data/.res/y.r", slot, error));
+        CHECK(!blueward::OriginalsPath(state, "3283940", "AzurPromiliaJP_Data/.res/..", slot, error));
+        CHECK(!blueward::OriginalsPath(state, "3283940", "AzurPromiliaJP_Data/.res/a:b", slot, error));
+        CHECK(!blueward::OriginalsRelative("", "AzurPromiliaJP_Data/.res/y.r", relative, error));
+        CHECK(!blueward::ResolveOriginalsRelative(state, "..\\..\\evil.apbak", slot, error));
+        CHECK(!blueward::ResolveOriginalsRelative(state, "3283940\\..\\evil.apbak", slot, error));
+        CHECK(!blueward::ResolveOriginalsRelative(state, "C:\\evil.apbak", slot, error));
+        CHECK(!blueward::ResolveOriginalsRelative(state, "3283940/evil.apbak", slot, error));
+        CHECK(!blueward::ResolveOriginalsRelative(state, "3283940\\evil", slot, error));
+        CHECK(!blueward::ResolveOriginalsRelative(state, "x\\3283940\\y.r.apbak", slot, error));
+        CHECK(blueward::ResolveOriginalsRelative(state, "3283940\\y.r.apbak", slot, error));
+        CHECK(slot == state + L"\\originals\\3283940\\y.r.apbak");
+    }
+    {
+        // index.json round trip, case-insensitive replacement and removal.
+        const std::wstring state = testutil::Path(L"originals-index");
+        blueward::OriginalEntry entry;
+        entry.target = "AzurPromiliaJP_Data/.res/x/y.r";
+        entry.stored = "3283940\\y.r.apbak";
+        entry.beforeSha256 = std::string(64, 'a');
+        entry.beforeSize = 1234;
+        entry.revision = "3283940";
+        entry.patchVersion = "2026.11.30-1";
+        entry.storedAt = "2026-11-30T01:02:03Z";
+        entry.origin = "install";
+        std::string error;
+        CHECK_MSG(blueward::UpsertOriginal(state, entry, error), error);
+        std::vector<blueward::OriginalEntry> entries;
+        blueward::ReadOriginalsIndex(state, entries);
+        CHECK(entries.size() == 1);
+        if (!entries.empty()) {
+            CHECK(entries[0].origin == "install");
+            CHECK(entries[0].beforeSize == 1234);
+            CHECK(entries[0].stored == "3283940\\y.r.apbak");
+        }
+        entry.target = "AZURPROMILIAJP_DATA/.res/x/y.r";
+        entry.origin = "adopted";
+        CHECK(blueward::UpsertOriginal(state, entry, error));
+        blueward::ReadOriginalsIndex(state, entries);
+        CHECK(entries.size() == 1);
+        if (!entries.empty()) CHECK(entries[0].origin == "adopted");
+        CHECK(blueward::RemoveOriginals(state, {"azurpromiliajp_data/.res/x/y.r"}, error));
+        blueward::ReadOriginalsIndex(state, entries);
+        CHECK(entries.empty());
+        entry.stored = "..\\evil.apbak";
+        CHECK(!blueward::UpsertOriginal(state, entry, error));
         CHECK(!error.empty());
     }
 }

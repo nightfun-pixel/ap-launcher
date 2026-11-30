@@ -17,7 +17,7 @@ namespace {
 constexpr std::uint32_t kLocalSignature = 0x04034b50;
 constexpr std::uint32_t kCentralSignature = 0x02014b50;
 constexpr std::uint32_t kEndSignature = 0x06054b50;
-constexpr std::uint32_t kMaxEntries = 6;
+constexpr std::uint32_t kMaxEntries = 16;
 constexpr std::uint64_t kMaxEntrySize = 1ull << 30;
 constexpr std::uint64_t kCentralCap = 8ull << 20;
 
@@ -136,7 +136,7 @@ bool ZipReader::Open(const std::wstring& path, std::string& error, std::string* 
     const std::uint16_t onDisk = Read16(end + 8), total = Read16(end + 10);
     const std::uint32_t centralSize = Read32(end + 12), centralOffset = Read32(end + 16);
     if (disk != 0 || centralDisk != 0 || onDisk != total) return fail("E_ZIP_OPEN", "multi-volume archives are not supported");
-    if (total < 1 || total > kMaxEntries) return fail("E_ZIP_COUNT", "the archive must have 1 to 6 entries");
+    if (total < 1 || total > kMaxEntries) return fail("E_ZIP_COUNT", "the archive must have 1 to 16 entries");
     if (centralSize > kCentralCap || static_cast<std::uint64_t>(centralOffset) + centralSize > fileSize_)
         return fail("E_ZIP_OPEN", "the central directory is out of bounds");
     std::vector<unsigned char> central(centralSize);
@@ -265,7 +265,7 @@ bool ExtractAllowed(const std::wstring& zipPath, const std::vector<std::string>&
         return false;
     }
     for (const ZipEntry& entry : reader.Entries()) {
-        if (wanted.find(entry.name) == wanted.end()) continue;  // a validated sixth entry is ignored
+        if (wanted.find(entry.name) == wanted.end()) continue;  // a validated extra entry is ignored
         std::vector<unsigned char> bytes;
         std::string readError;
         if (!reader.Read(entry, bytes, readError)) {

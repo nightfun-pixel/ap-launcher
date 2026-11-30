@@ -47,4 +47,21 @@ void RunSha256Tests() {
         CHECK(blueward::Sha256Bytes("", 0, hex));
         CHECK(hex == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
     }
+    {
+        // MD5 is the digest the game writes beside a delta manifest; both API and file path are
+        // checked against published vectors.
+        std::string hex;
+        CHECK(blueward::Md5String("", hex));
+        CHECK(hex == "d41d8cd98f00b204e9800998ecf8427e");
+        CHECK(blueward::Md5String("abc", hex));
+        CHECK(hex == "900150983cd24fb0d6963f7d28e17f72");
+
+        std::string data(3u << 20, '\0');
+        for (std::size_t i = 0; i < data.size(); ++i) data[i] = static_cast<char>((i * 31 + 7) & 0xFF);
+        const std::wstring path = testutil::Path(L"md5-3mib.bin");
+        CHECK(testutil::Write(path, data));
+        CHECK(blueward::Md5File(path, hex));
+        CHECK(hex == "e2e39cd7ee527e009fe6b85482387a0f");
+        CHECK(!blueward::Md5File(testutil::Path(L"missing-md5.bin"), hex));
+    }
 }

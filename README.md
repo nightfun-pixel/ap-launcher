@@ -2,15 +2,15 @@
 
 # BLUEWARD
 
-BLUEWARD is a Win32 + Direct2D launcher and patcher for the Japanese PC client of **Azur Promilia 1.0.2**. It replaces five resource files inside the game with a Russian translation archive published in this repository's releases, and puts the original files back on demand. It is an unofficial fan tool, not affiliated with Yostar or Manjuu. It uses no account, sends no telemetry, and does not interact with the anti-cheat.
+BLUEWARD is a Win32 + Direct2D launcher and patcher for the Japanese PC client of **Azur Promilia 1.0.2**. It replaces 5 to 16 resource files inside the game with a Russian translation archive published in this repository's releases, and puts the original files back on demand. It is an unofficial fan tool, not affiliated with Yostar or Manjuu. It uses no account, sends no telemetry, and does not interact with the anti-cheat.
 
-Product version `0.1.6`; target game `1.0.2`. The resource revision is detected from the installed game, not compiled in: the launcher reads builtin and delta manifests and uses the highest revision it finds.
+Product version `0.1.8`; target game `1.0.2`. The resource revision is detected from the installed game, not compiled in: the launcher reads builtin and delta manifests and uses the highest revision it finds.
 
 ## How it works
 
 The launcher is one x64 GUI executable, `BLUEWARD.exe`, built as C++20/Win32 with the static MSVC runtime. The shell is Direct3D 11 + Direct2D 1.1 + DirectWrite. Official release builds embed an H.264 MP4 (`RT_RCDATA` 101, 4,128,422 bytes) played through Media Foundation, with no audio stream selected. The clip is official promotional media and is **not stored in this repository**; a source-only build omits it and keeps the gradient background. The video pauses when the window is minimized or loses foreground and resumes when active.
 
-The update feed is a schema-1 manifest at the canonical release URL. It names the launcher executable, one patch ZIP, and exactly five payloads with two identities each: the file that must already be at the target (`before_size`, `before_sha256`) and the file that replaces it (`size`, `sha256`). Nothing is written to the game until both identities and the local resource revision have been checked. If the latest manifest's `patch.resource_revision` differs from the local revision, the launcher fetches `manifest-<localRevision>.json` beside it before concluding that no patch exists. A 404 or 410 on the latest manifest falls through to that per-revision file as well; only transport, TLS and 5xx failures are network errors. The launcher block is parsed and offered independently, so a compatibility manifest may keep an older patch while shipping a newer client.
+The update feed is a schema-1 manifest at the canonical release URL. It names the launcher executable, one patch ZIP, and 5 to 16 payloads with two identities each: the file that must already be at the target (`before_size`, `before_sha256`) and the file that replaces it (`size`, `sha256`). Nothing is written to the game until both identities and the local resource revision have been checked. If the latest manifest's `patch.resource_revision` differs from the local revision, the launcher fetches `manifest-<localRevision>.json` beside it before concluding that no patch exists. A 404 or 410 on the latest manifest falls through to that per-revision file as well; only transport, TLS and 5xx failures are network errors. The launcher block is parsed and offered independently, so a compatibility manifest may keep an older patch while shipping a newer client.
 
 The publication convention is one Latest release with:
 
@@ -67,7 +67,7 @@ On first start the launcher reads `%LOCALAPPDATA%\BLUEWARD\config.json`, auto-de
 
 ## Patch targets
 
-The five targets are read only from `patch.files[]` in the fetched manifest: `target`, `before_size`, `before_sha256`, `size`, and `sha256`. There is no compiled target table or baseline; a new resource revision needs a new manifest, not a new launcher. The parser requires exactly five entries, unique sources and targets, safe relative paths under `AzurPromiliaJP_Data/`, and sizes and hashes in range. Resolution tries each exact target path first. Only if it is absent, the launcher searches Res root A (`AzurPromiliaJP_Data\.res`) then Res root B (`AzurPromiliaJP_Data\StreamingAssets\.res`) for a regular file with the same basename; exactly one match across both roots is required. Reparse points, `.apbak` files, depth beyond 8, more than 200,000 entries and more than 15 seconds abort the resolution. The journal records whether the exact path or which root was used.
+The targets are read only from `patch.files[]` in the fetched manifest: `target`, `before_size`, `before_sha256`, `size`, and `sha256`. There is no compiled target table or baseline; a new resource revision needs a new manifest, not a new launcher. The parser accepts 5 to 16 entries. A source must match `[A-Za-z0-9][A-Za-z0-9._-]{0,63}` and be unique (case-insensitively); targets must be unique, use safe relative paths under `AzurPromiliaJP_Data/`, and keep unique basenames; sizes and hashes must be in range. Resolution tries each exact target path first. Only if it is absent, the launcher searches Res root A (`AzurPromiliaJP_Data\.res`) then Res root B (`AzurPromiliaJP_Data\StreamingAssets\.res`) for a regular file with the same basename; exactly one match across both roots is required. Reparse points, `.apbak` files, depth beyond 8, more than 200,000 entries and more than 15 seconds abort the resolution. The journal records whether the exact path or which root was used.
 
 ## Version gate
 
@@ -78,35 +78,37 @@ The local revision is the highest numeric revision found in either place:
 | builtin | `AzurPromiliaJP_Data\StreamingAssets\.res\<pkg>\0release_<pkg>_<rev>.version` |
 | delta | `AzurPromiliaJP_Data\.res\<pkg>\ManifestFiles\0release_<pkg>_<rev>.bytes` |
 
-Each package contributes at most one candidate. A second release file, or a `.version` whose content disagrees with its filename, makes the result invalid rather than silently selecting an older revision. A builtin `3075915` plus a delta `3273853` therefore reports `3273853` from the delta. `AzurPromiliaJP_Data\.res` is optional. The game folder is still valid when it contains `AzurPromiliaJP.exe` and `AzurPromiliaJP_Data\StreamingAssets\.res`.
+Each package contributes one candidate: when it holds several delta manifests, the highest valid revision wins. Every delta candidate must agree with its file name, with its `.hash` sibling (the MD5 of the `.bytes`) and with the package and revision strings in the YooAsset header inside the `.bytes`; the manifest body is not parsed. A candidate that fails any of those checks, or a `.version` whose content disagrees with its filename, makes the result invalid rather than silently selecting an older revision. A builtin `3075915` plus a delta `3283940` therefore reports `3283940` from the delta, and a revision reported by both roots goes to the builtin file. `AzurPromiliaJP_Data\.res` is optional. The game folder is still valid when it contains `AzurPromiliaJP.exe` and `AzurPromiliaJP_Data\StreamingAssets\.res`.
 
-If the local revision has no manifest, the launcher shows `Патч для ревизии <rev> ещё не выпущен`, disables install, and writes nothing; self-update remains available because the launcher block is independent of the patch block. If a manifest exists, Gate B checks all five resolved targets in manifest order: size first, then SHA-256, against `before_*`. Any missing, wrong-size or wrong-hash file stops the job with:
+If the local revision has no manifest, the launcher shows `Патч для ревизии <rev> ещё не выпущен`, disables install, and writes nothing; self-update remains available because the launcher block is independent of the patch block. If a manifest exists, Gate B checks every resolved target in manifest order: size first, then SHA-256, against `before_*`. Any missing, wrong-size or wrong-hash file stops the job with:
 
 ```text
 Сначала обновите игру до <rev> — запустите игру и пройдите загрузку на первом экране. Файлы не изменены.
 ```
 
-and exactly one detail: `Не найден файл: <basename>.`, `Не совпадает размер: <basename> (ожидалось <n> Б, получено <m> Б).`, or `Не совпадает SHA-256: <basename>.`. A change detected after the download uses `Файл изменился во время установки: <basename>.`. A managed re-install may satisfy the gate from `install.json` plus a matching `.apbak`.
+and exactly one detail: `Не найден файл: <basename>.`, `Не совпадает размер: <basename> (ожидалось <n> Б, получено <m> Б).`, or `Не совпадает SHA-256: <basename>.`. A change detected after the download uses `Файл изменился во время установки: <basename>.`. A managed re-install may satisfy the gate from `install.json` plus a matching original in the state folder (or a legacy sibling `.apbak`).
 
 ## Install transaction
 
 1. Refuse if `AzurPromiliaJP.exe` or `AZUPRO_JP_Gamelauncher.exe` runs.
 2. Download `patch.url` to `%LOCALAPPDATA%\BLUEWARD\downloads\patch-<revision>-<sha12>.part`, resuming with `Range`; verify size and SHA-256; rename to `.zip`.
-3. Open the ZIP (1–6 entries, store/deflate only, no ZIP64, encryption, directories or symlinks, ASCII root names) and extract only the five allowlisted names into `%LOCALAPPDATA%\BLUEWARD\staging\<revision>-<version>-<sha12>\`. A sixth validated entry is ignored.
+3. Open the ZIP (1–16 entries, store/deflate only, no ZIP64, encryption, directories or symlinks, ASCII root names) and extract only the allowlisted source names into `%LOCALAPPDATA%\BLUEWARD\staging\<revision>-<version>-<sha12>\`. An extra validated entry is ignored.
 4. Verify each payload's size, SHA-256 and CRC.
 5. Re-check the process gate and Gate B against the current files.
-6. Create `<target>.apbak` next to each target once; an existing backup is reused only when it matches `before_*`.
-7. Write `%LOCALAPPDATA%\BLUEWARD\backups\<YYYYMMDD-HHMMSS>\journal.json` before the first commit.
+6. Copy each target once to `%LOCALAPPDATA%\BLUEWARD\originals\<revision>\<basename>.apbak` and record it in `originals\index.json`; an existing original is reused only when it matches `before_*`. Nothing is written inside the game folder.
+7. Write `%LOCALAPPDATA%\BLUEWARD\backups\<YYYYMMDD-HHMMSS>\journal.json` before the first commit; each entry carries `backup_rel`.
 8. Replace each target through `<target>.blueward-new`, flush, hash, `ReplaceFileW` (or `MoveFileExW` fallback), verify the target, restore attributes.
-9. On success write `%LOCALAPPDATA%\BLUEWARD\install.json`, mark the journal `committed`, delete the journal, staging and archive, and keep every `.apbak`.
+9. On success write schema-2 `%LOCALAPPDATA%\BLUEWARD\install.json` with `originals_root` and one `backup_rel` per entry, mark the journal `committed`, delete the journal, staging and archive, and keep every original.
 
-Any failure after the first commit rolls back every changed target in reverse order from its `.apbak`, verifies `before_sha256`, restores attributes, removes the backups created by that attempt and deletes the journal. If rollback cannot restore a file, the journal is kept with status `rollback_failed` and the UI offers `Завершить откат`.
+Any failure after the first commit rolls back every changed target in reverse order from its original, verifies `before_sha256`, restores attributes, removes the originals created by that attempt, prunes their index entries and deletes the journal. If rollback cannot restore a file, the journal is kept with status `rollback_failed` and the UI offers `Завершить откат`.
 
 A second install of the same patch is a no-op with `Уже установлено`.
 
 ## Restore
 
-`Вернуть оригинал` reads `install.json`; it refuses another game root, a running game, or a corrupt state. For each entry it first compares the target with `before_sha256`; a match needs no write. Otherwise it verifies the `.apbak` size and SHA-256, copies it atomically, verifies the target, and restores attributes. `.apbak` files are kept. All entries restored → `install.json` is deleted and the result is `Оригинальные файлы восстановлены.`. Partial failure → failed entries stay in `install.json`, result `E_RESTORE_PARTIAL`, and a retry handles exactly those entries. A second restore with no state is an informational `E_RESTORE_NONE` no-op.
+`Вернуть оригинал` reads `install.json`; it refuses another game root, a running game, or a corrupt state. For each entry it first compares the target with `before_sha256`; a match needs no write. Otherwise it tries `originals\<revision>\<basename>.apbak` first, then a legacy sibling `<target>.apbak`, verifying size and SHA-256 before the atomic copy. A valid sibling is copied into the state folder and recorded as `migrated-sibling`. Originals are kept. All entries restored → `install.json` is deleted and the result is `Оригинальные файлы восстановлены.`. Partial failure → failed entries stay in `install.json`, result `E_RESTORE_PARTIAL` (or `E_RESTORE_NO_ORIGINAL` when only lost originals remain), and a retry handles exactly those entries. A second restore with no state is an informational `E_RESTORE_NONE` no-op.
+
+On the first start, legacy sibling `.apbak` files named by `install.json` are copied into the state folder and indexed; the sibling is never deleted, and the game folder is not written.
 
 ## Self-update
 
@@ -114,7 +116,7 @@ Self-update is in-process; there is no helper executable. The new `BLUEWARD.exe`
 
 ## Network
 
-Initial requests are only the canonical `https://github.com/nightfun-pixel/ap-launcher/...` release URLs: the latest manifest, `manifest-<revision>.json`, `BLUEWARD.exe`, and `patch-<revision>.zip`. Redirects are followed at most five times and only to `github.com`, `objects.githubusercontent.com` or `release-assets.githubusercontent.com`, HTTPS, port 443, no userinfo, no fragment; a signed query is allowed only on a redirect target. Hosts are matched exactly, so `release-assets.githubusercontent.com.evil` is refused. A loop is detected by the visited URL set. TLS certificate and host-name validation stay enabled; TLS 1.2 or newer is required. The client sends `GET`, `User-Agent: BLUEWARD/0.1.6 (Windows NT 10.0; Win64; x64)`, `Accept-Encoding: identity`, no cookies, no authorization, no referer. The manifest cap is 262,144 bytes; the archive cap is 2,147,483,648 bytes; one payload cap is 1,073,741,824 bytes. Network errors and 5xx are retried up to three times with 1/2/4 s backoff; 404 and 410 are not retried. The implementation never calls the GitHub API host.
+Initial requests are only the canonical `https://github.com/nightfun-pixel/ap-launcher/...` release URLs: the latest manifest, `manifest-<revision>.json`, `BLUEWARD.exe`, and `patch-<revision>.zip`. Redirects are followed at most five times and only to `github.com`, `objects.githubusercontent.com` or `release-assets.githubusercontent.com`, HTTPS, port 443, no userinfo, no fragment; a signed query is allowed only on a redirect target. Hosts are matched exactly, so `release-assets.githubusercontent.com.evil` is refused. A loop is detected by the visited URL set. TLS certificate and host-name validation stay enabled; TLS 1.2 or newer is required. The client sends `GET`, `User-Agent: BLUEWARD/0.1.8 (Windows NT 10.0; Win64; x64)`, `Accept-Encoding: identity`, no cookies, no authorization, no referer. The manifest cap is 262,144 bytes; the archive cap is 2,147,483,648 bytes; one payload cap is 1,073,741,824 bytes. Network errors and 5xx are retried up to three times with 1/2/4 s backoff; 404 and 410 are not retried. The implementation never calls the GitHub API host.
 
 ## Tests
 
@@ -123,7 +125,7 @@ build.cmd
 & "C:\Program Files\CMake\bin\ctest.exe" --test-dir build --output-on-failure
 ```
 
-Current result: **882 checks, 0 failed**. CTest name `core`. The suite runs headless, uses only `%TEMP%\blueward-tests-<pid>-<n>`, a loopback HTTP server and a synthetic `AZUPRO_JP` tree; it never opens or writes the real installed game. It covers:
+Current result: **1325 checks, 0 failed**. CTest name `core`. The suite runs headless, uses only `%TEMP%\blueward-tests-<pid>-<n>`, a loopback HTTP server and a synthetic `AZUPRO_JP` tree; it never opens or writes the real installed game. It covers:
 
 | Area | Checks |
 | --- | --- |
@@ -160,7 +162,7 @@ The background clip is official promotional media, not a fan asset. It is **not 
 - Elevation comparison is implemented and the `asInvoker` path is tested; a `requireAdministrator` fixture (T-120) and real UAC runs (T-023, T-119) are manual.
 - Disk-space, per-game mutex contention, `ReplaceFileW` failure injection, ACL preservation, crash-kill recovery and UI responsiveness are not fully automated.
 - The executable is unsigned; SmartScreen will warn on first run.
-- The published 0.1.1 launcher cannot follow GitHub's release-assets redirect and cannot self-update; 0.1.6 must be downloaded manually once. The 0.1.2+ allowlist accepts only the documented `release-assets.githubusercontent.com` host, not a wildcard.
+- The published 0.1.1 launcher cannot follow GitHub's release-assets redirect and cannot self-update; 0.1.8 must be downloaded manually once. The 0.1.2+ allowlist accepts only the documented `release-assets.githubusercontent.com` host, not a wildcard.
 
 See `docs/GAPS.md` for the test-by-test list.
 

@@ -2,6 +2,7 @@
 #include "helpers.h"
 #include "synthetic.h"
 
+#include <algorithm>
 #include <string>
 
 #include "core/fileio.h"
@@ -116,8 +117,7 @@ void RunGamePathTests() {
         testgame::Synthetic tree;
         CHECK(testgame::Build(game, L"3075915", tree, error));
         for (const wchar_t* package : {L"default_package", L"raw_base_package", L"raw_streaming_package"}) {
-            const std::wstring path = testgame::DeltaManifestPath(tree.gameDir, package, L"3273853");
-            CHECK(testutil::Write(path, std::string(32, 'x')));
+            CHECK(testgame::WriteDeltaManifest(tree.gameDir, package, L"3273853"));
         }
         const blueward::RevisionInfo info = blueward::DetectLocalRevision(tree.gameDir);
         CHECK(info.valid);
@@ -136,7 +136,7 @@ void RunGamePathTests() {
         for (const wchar_t* package : {L"default_package", L"raw_base_package", L"raw_streaming_package", L"static_package"}) {
             const std::wstring revision = std::wstring(package) == L"static_package" ? L"3075915" : L"3075915";
             CHECK(blueward::RemoveFile(testgame::BuiltinVersionPath(tree.gameDir, package, revision)));
-            CHECK(testutil::Write(testgame::DeltaManifestPath(tree.gameDir, package, L"3273853"), std::string(16, 'y')));
+            CHECK(testgame::WriteDeltaManifest(tree.gameDir, package, L"3273853"));
         }
         const blueward::RevisionInfo info = blueward::DetectLocalRevision(tree.gameDir);
         CHECK(info.valid);
@@ -174,5 +174,237 @@ void RunGamePathTests() {
         CHECK(!blueward::DirExists(tree.gameDir + L"\\AzurPromiliaJP_Data\\.res"));
         CHECK(blueward::IsGameDir(tree.gameDir));
         CHECK(blueward::DetectLocalRevision(tree.gameDir).revision == L"3075915");
+    }
+
+    // Revision detection with several manifests per package. Each case builds a %TEMP% tree; the
+    // numbering follows game-inspect/revision-3283940/REPORT.md section 4.5.
+    auto build = [&](const wchar_t* leaf, testgame::Synthetic& tree) {
+        return testgame::Build(testutil::Path(leaf), L"3075915", tree, error);
+    };
+    {
+        // R-01: builtin only, all five packages, no delta root.
+        testgame::Synthetic tree;
+        CHECK(build(L"rev-01-builtin", tree));
+        CHECK(testgame::WriteBuiltinPackage(tree.gameDir, L"raw_nostreaming_package", L"3075915"));
+        const blueward::RevisionInfo info = blueward::DetectLocalRevision(tree.gameDir);
+        CHECK(info.valid);
+        CHECK(info.revision == L"3075915");
+        CHECK(info.source == blueward::RevisionSource::Builtin);
+        CHECK(info.packages.size() == 5);
+    }
+    {
+        // R-02: the live 3283940 shape. Builtin 3075915 for all five packages, four package
+        // manifests at 3283940, static_package with no delta folder content.
+        testgame::Synthetic tree;
+        CHECK(build(L"rev-02-live", tree));
+        CHECK(testgame::WriteBuiltinPackage(tree.gameDir, L"raw_nostreaming_package", L"3075915"));
+        CHECK(testgame::WriteDeltaSet(tree.gameDir, L"3283940"));
+        const blueward::RevisionInfo info = blueward::DetectLocalRevision(tree.gameDir);
+        CHECK(info.valid);
+        CHECK(info.revision == L"3283940");
+        CHECK(info.source == blueward::RevisionSource::Delta);
+        CHECK(info.packages.size() == 5);
+    }
+    {
+        // R-03: the regression. raw_base_package keeps its superseded 3273853 pair beside the
+        // 3283940 one; the package holds two valid manifests and the higher revision wins.
+        testgame::Synthetic tree;
+        CHECK(build(L"rev-03-stale", tree));
+        CHECK(testgame::WriteDeltaSet(tree.gameDir, L"3283940"));
+        CHECK(testgame::WriteDeltaManifest(tree.gameDir, L"raw_base_package", L"3273853"));
+        const blueward::RevisionInfo info = blueward::DetectLocalRevision(tree.gameDir);
+        CHECK(info.valid);
+        CHECK(info.revision == L"3283940");
+        CHECK(info.source == blueward::RevisionSource::Delta);
+        CHECK(blueward::LocalResourceRevision(tree.gameDir) == L"3283940");
+    }
+    {
+        // R-04: three manifests in one package exercise the raised scan cap.
+        testgame::Synthetic tree;
+        CHECK(build(L"rev-04-three", tree));
+        CHECK(testgame::WriteDeltaSet(tree.gameDir, L"3283940"));
+        CHECK(testgame::WriteDeltaManifest(tree.gameDir, L"raw_base_package", L"3273853"));
+        CHECK(testgame::WriteDeltaManifest(tree.gameDir, L"raw_base_package", L"3290000"));
+        CHECK(blueward::LocalResourceRevision(tree.gameDir) == L"3290000");
+    }
+    {
+        // R-05: one manifest per package at 3273853 still outranks the builtin 3075915 files.
+        testgame::Synthetic tree;
+        CHECK(build(L"rev-05-delta", tree));
+        CHECK(testgame::WriteDeltaSet(tree.gameDir, L"3273853"));
+        const blueward::RevisionInfo info = blueward::DetectLocalRevision(tree.gameDir);
+        CHECK(info.valid);
+        CHECK(info.revision == L"3273853");
+        CHECK(info.source == blueward::RevisionSource::Delta);
+    }
+    {
+        // R-06: a builtin file at the same revision as every delta package wins the tie.
+        testgame::Synthetic tree;
+        CHECK(build(L"rev-06-tie", tree));
+        CHECK(testgame::WriteDeltaSet(tree.gameDir, L"3283940"));
+        CHECK(blueward::RemoveFile(testgame::BuiltinVersionPath(tree.gameDir, L"default_package", L"3075915")));
+        CHECK(testgame::WriteBuiltinPackage(tree.gameDir, L"default_package", L"3283940"));
+        const blueward::RevisionInfo info = blueward::DetectLocalRevision(tree.gameDir);
+        CHECK(info.valid);
+        CHECK(info.revision == L"3283940");
+        CHECK(info.source == blueward::RevisionSource::Builtin);
+    }
+    {
+        // R-07: one package still on the previous revision does not drag the result down.
+        testgame::Synthetic tree;
+        CHECK(build(L"rev-07-mixed", tree));
+        CHECK(testgame::WriteDeltaSet(tree.gameDir, L"3283940"));
+        CHECK(testgame::WriteDeltaManifest(tree.gameDir, L"raw_streaming_package", L"3273853"));
+        const blueward::RevisionInfo info = blueward::DetectLocalRevision(tree.gameDir);
+        CHECK(info.valid);
+        CHECK(info.revision == L"3283940");
+        CHECK(info.source == blueward::RevisionSource::Delta);
+        // Duplicate revision across packages: the same 3283940 is one revision per package and
+        // every package is listed once.
+        std::size_t defaultCount = 0;
+        for (const std::wstring& package : info.packages) defaultCount += package == L"default_package" ? 1 : 0;
+        CHECK(defaultCount == 1);
+        CHECK(std::is_sorted(info.packages.begin(), info.packages.end()));
+    }
+    {
+        // R-08/R-09/R-16: a file name that is not 0release_<pkg>_<digits>.bytes is refused.
+        testgame::Synthetic tree;
+        CHECK(build(L"rev-08-name", tree));
+        CHECK(testgame::WriteDeltaManifestRaw(tree.gameDir, L"raw_base_package", L"",
+                                              testgame::DeltaManifestBytes("raw_base_package", "")));
+        CHECK(!blueward::DetectLocalRevision(tree.gameDir).valid);
+
+        testgame::Synthetic alpha;
+        CHECK(build(L"rev-09-name", alpha));
+        CHECK(testgame::WriteDeltaManifestRaw(alpha.gameDir, L"raw_base_package", L"32839x0",
+                                              testgame::DeltaManifestBytes("raw_base_package", "32839x0")));
+        CHECK(!blueward::DetectLocalRevision(alpha.gameDir).valid);
+
+        testgame::Synthetic thirteen;
+        CHECK(build(L"rev-16-digits", thirteen));
+        CHECK(testgame::WriteDeltaManifest(thirteen.gameDir, L"raw_base_package", L"3283940000000"));
+        CHECK(!blueward::DetectLocalRevision(thirteen.gameDir).valid);
+    }
+    {
+        // R-10: the manifest of another package inside this package's ManifestFiles.
+        testgame::Synthetic tree;
+        CHECK(build(L"rev-10-package", tree));
+        const std::wstring dir = blueward::ParentDir(testgame::DeltaManifestPath(tree.gameDir, L"raw_base_package", L"3283940"));
+        CHECK(testgame::WriteTestFile(dir + L"\\0release_default_package_3283940.bytes",
+                                      testgame::DeltaManifestBytes("default_package", "3283940")));
+        CHECK(!blueward::DetectLocalRevision(tree.gameDir).valid);
+    }
+    {
+        // R-11: a valid name with no .hash sibling.
+        testgame::Synthetic tree;
+        CHECK(build(L"rev-11-nohash", tree));
+        CHECK(testgame::WriteTestFile(testgame::DeltaManifestPath(tree.gameDir, L"raw_base_package", L"3283940"),
+                                      testgame::DeltaManifestBytes("raw_base_package", "3283940")));
+        CHECK(!blueward::DetectLocalRevision(tree.gameDir).valid);
+    }
+    {
+        // R-12: a .hash that is not 32 hex characters, or does not describe the .bytes.
+        const std::string bytes = testgame::DeltaManifestBytes("raw_base_package", "3283940");
+        std::string digest;
+        CHECK(blueward::Md5String(bytes, digest));
+        CHECK(digest.size() == 32);
+
+        testgame::Synthetic shortHash;
+        CHECK(build(L"rev-12-short", shortHash));
+        CHECK(testgame::WriteDeltaManifestRaw(shortHash.gameDir, L"raw_base_package", L"3283940", bytes, digest.substr(0, 31)));
+        CHECK(!blueward::DetectLocalRevision(shortHash.gameDir).valid);
+
+        testgame::Synthetic longHash;
+        CHECK(build(L"rev-12-long", longHash));
+        CHECK(testgame::WriteDeltaManifestRaw(longHash.gameDir, L"raw_base_package", L"3283940", bytes, digest + "0"));
+        CHECK(!blueward::DetectLocalRevision(longHash.gameDir).valid);
+
+        testgame::Synthetic nonHex;
+        CHECK(build(L"rev-12-nonhex", nonHex));
+        CHECK(testgame::WriteDeltaManifestRaw(nonHex.gameDir, L"raw_base_package", L"3283940", bytes, std::string(32, 'z')));
+        CHECK(!blueward::DetectLocalRevision(nonHex.gameDir).valid);
+    }
+    {
+        // R-12b: the .hash of another revision, i.e. a swapped or stale sibling.
+        testgame::Synthetic tree;
+        CHECK(build(L"rev-12-swapped", tree));
+        std::string staleHash;
+        CHECK(blueward::Md5String(testgame::DeltaManifestBytes("raw_base_package", "3273853"), staleHash));
+        CHECK(testgame::WriteDeltaManifestRaw(tree.gameDir, L"raw_base_package", L"3283940",
+                                              testgame::DeltaManifestBytes("raw_base_package", "3283940"), staleHash));
+        CHECK(!blueward::DetectLocalRevision(tree.gameDir).valid);
+    }
+    {
+        // R-13: a .bytes shorter than the header, or with a wrong magic.
+        testgame::Synthetic shortBody;
+        CHECK(build(L"rev-13-short", shortBody));
+        CHECK(testgame::WriteDeltaManifestRaw(shortBody.gameDir, L"raw_base_package", L"3283940", "OOY"));
+        CHECK(!blueward::DetectLocalRevision(shortBody.gameDir).valid);
+
+        testgame::Synthetic magic;
+        CHECK(build(L"rev-13-magic", magic));
+        std::string body = testgame::DeltaManifestBytes("raw_base_package", "3283940");
+        body[2] = 'X';
+        CHECK(testgame::WriteDeltaManifestRaw(magic.gameDir, L"raw_base_package", L"3283940", body));
+        CHECK(!blueward::DetectLocalRevision(magic.gameDir).valid);
+    }
+    {
+        // R-14/R-15: the header names another revision or another package than the file name does.
+        testgame::Synthetic revision;
+        CHECK(build(L"rev-14-header", revision));
+        CHECK(testgame::WriteDeltaManifestRaw(revision.gameDir, L"raw_base_package", L"3283940",
+                                              testgame::DeltaManifestBytes("raw_base_package", "3283941")));
+        CHECK(!blueward::DetectLocalRevision(revision.gameDir).valid);
+
+        testgame::Synthetic package;
+        CHECK(build(L"rev-15-header", package));
+        CHECK(testgame::WriteDeltaManifestRaw(package.gameDir, L"raw_base_package", L"3283940",
+                                              testgame::DeltaManifestBytes("default_package", "3283940")));
+        CHECK(!blueward::DetectLocalRevision(package.gameDir).valid);
+    }
+    {
+        // R-17: the delta root exists but no package carries a manifest.
+        testgame::Synthetic tree;
+        CHECK(build(L"rev-17-empty-delta", tree));
+        for (const wchar_t* package : {L"default_package", L"raw_nostreaming_package", L"raw_streaming_package"})
+            CHECK(blueward::MakeDirs(testgame::DeltaRootOf(tree.gameDir) + L"\\" + package + L"\\ManifestFiles"));
+        const blueward::RevisionInfo info = blueward::DetectLocalRevision(tree.gameDir);
+        CHECK(info.valid);
+        CHECK(info.revision == L"3075915");
+        CHECK(info.source == blueward::RevisionSource::Builtin);
+    }
+    {
+        // R-18: no game executable, then no builtin res root. IsGameDir refuses both.
+        testgame::Synthetic tree;
+        CHECK(build(L"rev-18-noexe", tree));
+        CHECK(blueward::RemoveFile(tree.gameDir + L"\\AzurPromiliaJP.exe"));
+        CHECK(!blueward::IsGameDir(tree.gameDir));
+        CHECK(!blueward::DetectLocalRevision(tree.gameDir).valid);
+
+        testgame::Synthetic res;
+        CHECK(build(L"rev-18-nores", res));
+        CHECK(blueward::DeleteTree(res.gameDir + L"\\AzurPromiliaJP_Data\\StreamingAssets"));
+        CHECK(!blueward::IsGameDir(res.gameDir));
+        CHECK(!blueward::DetectLocalRevision(res.gameDir).valid);
+    }
+    {
+        // R-19: a directory with the scan cap worth of manifests is refused, not truncated.
+        testgame::Synthetic tree;
+        CHECK(build(L"rev-19-cap", tree));
+        for (int i = 1; i <= 64; ++i) {
+            const std::wstring revision = std::to_wstring(1000000 + i);
+            CHECK(testgame::WriteTestFile(testgame::DeltaManifestPath(tree.gameDir, L"raw_base_package", revision),
+                                          testgame::DeltaManifestBytes("raw_base_package", blueward::Narrow(revision))));
+        }
+        CHECK(!blueward::DetectLocalRevision(tree.gameDir).valid);
+    }
+    {
+        // R-20: the header file version is checked for shape, not pinned, so a YooAsset bump does
+        // not make every manifest unrecognised.
+        testgame::Synthetic tree;
+        CHECK(build(L"rev-20-version", tree));
+        CHECK(testgame::WriteDeltaManifestRaw(tree.gameDir, L"raw_base_package", L"3283940",
+                                              testgame::DeltaManifestBytes("raw_base_package", "3283940", "2.4.0")));
+        CHECK(blueward::LocalResourceRevision(tree.gameDir) == L"3283940");
     }
 }

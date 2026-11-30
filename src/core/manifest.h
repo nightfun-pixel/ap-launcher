@@ -3,6 +3,7 @@
 // Schema 1 is produced by the Studio publisher; this file validates it strictly before any byte of
 // the game is touched.
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -54,11 +55,13 @@ struct Manifest {
     std::string sha256;  // SHA-256 of the exact bytes parsed (FR-24)
 };
 
-// The five payloads a release may carry, in publisher order.
-const std::vector<std::string>& PayloadNames();
-bool IsPayloadName(std::string_view name);
+// A release carries 5 to 16 payloads. A source is a root-level ZIP name matching
+// [A-Za-z0-9][A-Za-z0-9._-]{0,63}; it must be unique, and targets are validated separately.
+inline constexpr std::size_t kMinPayloads = 5;
+inline constexpr std::size_t kMaxPayloads = 16;
+bool IsPayloadSourceName(std::string_view name);
 
-// Schema 1, exactly five payloads, safe targets under AzurPromiliaJP_Data/, canonical URLs,
+// Schema 1, 5 to 16 payloads, safe targets under AzurPromiliaJP_Data/, canonical URLs,
 // strict sizes, lower-case hashes, no duplicate keys, depth at most 32, valid UTF-8.
 // On failure `code` (when given) receives the stable E_MANIFEST_* / E_NET_* code.
 bool ParseManifest(std::string_view json, Manifest& out, std::string& error, std::string* code = nullptr);

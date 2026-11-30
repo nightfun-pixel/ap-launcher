@@ -46,6 +46,21 @@ std::string ReplaceFirst(const std::string& text, const std::string& needle, con
     return out;
 }
 
+std::string PayloadEntry(std::size_t index) {
+    const std::string number = std::to_string(index);
+    return "{\"source\":\"extra-" + number +
+           ".bytes\",\"target\":\"AzurPromiliaJP_Data/.res/extra_package/BundleFiles/extra-" + number +
+           ".r\",\"before_sha256\":\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\","
+           "\"before_size\":1024,\"sha256\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"size\":2048}";
+}
+
+// kValid with `count` entries: the five golden payloads plus generated unique ones.
+std::string ManifestWithPayloads(std::size_t count) {
+    std::string extra;
+    for (std::size_t i = 5; i < count; ++i) extra += "," + PayloadEntry(i);
+    return ReplaceFirst(kValid, ",\"size\":5109385}\n    ]", ",\"size\":5109385}" + extra + "\n    ]");
+}
+
 }  // namespace
 
 void RunManifestTests() {
@@ -95,7 +110,59 @@ void RunManifestTests() {
             ",\"size\":5109385},"
             "{\"source\":\"font-a00.r\",\"target\":\"AzurPromiliaJP_Data/StreamingAssets/.res/default_package/xlpsyuxnoz1cjmawi1wcxa.r\",\"before_sha256\":\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"before_size\":4517899,\"sha256\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"size\":4517899}\n    ]");
         CHECK(!six.empty());
-        CHECK(!Parses(six));
+        blueward::Manifest sixManifest;
+        std::string sixError;
+        CHECK_MSG(blueward::ParseManifest(six, sixManifest, sixError), sixError);
+        CHECK(sixManifest.patch.files.size() == 6);
+    }
+    {
+        // Eight and ten payload sets: prefab-only, then fonts plus prefabs.
+        const std::string fonts =
+            "{\"source\":\"font-a00.r\",\"target\":\"AzurPromiliaJP_Data/StreamingAssets/.res/default_package/xlpsyuxnoz1cjmawi1wcxa.r\",\"before_sha256\":\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\",\"before_size\":4517899,\"sha256\":\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\",\"size\":4517899},"
+            "{\"source\":\"font-b00.r\",\"target\":\"AzurPromiliaJP_Data/StreamingAssets/.res/default_package/awcxxitzquckttvmx0c5q.r\",\"before_sha256\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"before_size\":4550495,\"sha256\":\"1212121212121212121212121212121212121212121212121212121212121212\",\"size\":4550495}";
+        const std::string prefabs =
+            "{\"source\":\"settings-ui.r\",\"target\":\"AzurPromiliaJP_Data/.res/default_package/BundleFiles/l97wz0qxpdjbn6f8puwrw.r\",\"before_sha256\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"before_size\":5018728,\"sha256\":\"2222222222222222222222222222222222222222222222222222222222222222\",\"size\":5018728},"
+            "{\"source\":\"story-brief.r\",\"target\":\"AzurPromiliaJP_Data/.res/default_package/BundleFiles/yghfdx7p4erqw3ueylc6cq.r\",\"before_sha256\":\"3333333333333333333333333333333333333333333333333333333333333333\",\"before_size\":5228757,\"sha256\":\"4444444444444444444444444444444444444444444444444444444444444444\",\"size\":5228757},"
+            "{\"source\":\"story-brief-builtin.r\",\"target\":\"AzurPromiliaJP_Data/StreamingAssets/.res/default_package/z5ezg8agu5ggrnwlczzq.r\",\"before_sha256\":\"5555555555555555555555555555555555555555555555555555555555555555\",\"before_size\":5228747,\"sha256\":\"6666666666666666666666666666666666666666666666666666666666666666\",\"size\":5228747}";
+        blueward::Manifest manifest;
+        std::string error;
+        const std::string eight = ReplaceFirst(
+            kValid, ",\"size\":5109385}\n    ]",
+            ",\"size\":5109385}," + prefabs + "\n    ]");
+        CHECK(!eight.empty());
+        CHECK(blueward::ParseManifest(eight, manifest, error));
+        CHECK(manifest.patch.files.size() == 8);
+        if (manifest.patch.files.size() == 8) {
+            CHECK(manifest.patch.files[5].source == "settings-ui.r");
+            CHECK(manifest.patch.files[7].source == "story-brief-builtin.r");
+        }
+        const std::string ten = ReplaceFirst(
+            kValid, ",\"size\":5109385}\n    ]",
+            ",\"size\":5109385}," + fonts + "," + prefabs + "\n    ]");
+        CHECK(!ten.empty());
+        CHECK(blueward::ParseManifest(ten, manifest, error));
+        CHECK(manifest.patch.files.size() == 10);
+        if (manifest.patch.files.size() == 10) {
+            CHECK(manifest.patch.files[5].source == "font-a00.r");
+            CHECK(manifest.patch.files[9].source == "story-brief-builtin.r");
+        }
+    }
+    {
+        // The dynamic list: 11, 12 and 16 payloads parse, 17 is refused.
+        blueward::Manifest manifest;
+        std::string error;
+        for (const std::size_t count : {std::size_t{11}, std::size_t{12}, std::size_t{16}}) {
+            const std::string text = ManifestWithPayloads(count);
+            CHECK(!text.empty());
+            error.clear();
+            CHECK_MSG(blueward::ParseManifest(text, manifest, error), error);
+            CHECK(manifest.patch.files.size() == count);
+            if (manifest.patch.files.size() == count)
+                CHECK(manifest.patch.files.back().source == "extra-" + std::to_string(count - 1) + ".bytes");
+        }
+        std::string code;
+        CHECK(!Parses(ManifestWithPayloads(17), &code));
+        CHECK(code == "E_MANIFEST_SCHEMA");
     }
     {
         // T-037: target grammar, reserved names, trailing dot/space, duplicate basename.
@@ -129,13 +196,30 @@ void RunManifestTests() {
         CHECK(code == "E_MANIFEST_TARGET");
     }
     {
-        // T-038: sources.
+        // T-038: the source is a validated name, not a fixed whitelist; duplicates are refused.
         std::string code;
-        CHECK(!Parses(ReplaceFirst(kValid, "\"vstring.bytes\"", "\"VSTRING.BYTES\""), &code));
+        for (const char* bad : {"bad name", ".hidden", "-lead", "a/b", ""}) {
+            code.clear();
+            CHECK_MSG(!Parses(ReplaceFirst(kValid, "\"vstring.bytes\"", std::string("\"") + bad + "\""), &code), bad);
+            CHECK(code == "E_MANIFEST_SOURCE");
+        }
+        code.clear();
+        CHECK(!Parses(ReplaceFirst(kValid, "\"vstring.bytes\"", "\"" + std::string(65, 'a') + "\""), &code));
         CHECK(code == "E_MANIFEST_SOURCE");
         code.clear();
-        CHECK(!Parses(ReplaceFirst(kValid, "\"onest-font.r\"", "\"evil.bin\""), &code));
+        CHECK(!Parses(ReplaceFirst(kValid, "\"table_data.bytes\"", "\"vstring.bytes\""), &code));
         CHECK(code == "E_MANIFEST_SOURCE");
+        code.clear();
+        CHECK(!Parses(ReplaceFirst(kValid, "\"table_data.bytes\"", "\"VSTRING.bytes\""), &code));
+        CHECK(code == "E_MANIFEST_SOURCE");
+        // A grammar-valid name outside the old whitelist is accepted.
+        CHECK(Parses(ReplaceFirst(kValid, "\"table_data.bytes\"", "\"new-payload_01.bytes\"")));
+        CHECK(blueward::IsPayloadSourceName("a"));
+        CHECK(blueward::IsPayloadSourceName("A0._-"));
+        CHECK(blueward::IsPayloadSourceName(std::string(64, 'a')));
+        CHECK(!blueward::IsPayloadSourceName(std::string(65, 'a')));
+        CHECK(!blueward::IsPayloadSourceName("bad name"));
+        CHECK(!blueward::IsPayloadSourceName(""));
     }
     {
         // T-039: hashes and sizes.

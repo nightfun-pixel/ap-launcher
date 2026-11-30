@@ -213,6 +213,17 @@ bool NumericVersion(const std::string& value) {
     return parts == 3;
 }
 
+bool PayloadSourceRules(std::string_view name) {
+    if (name.empty() || name.size() > 64) return false;
+    for (std::size_t i = 0; i < name.size(); ++i) {
+        const char c = name[i];
+        const bool alnum = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+        if (i == 0 && !alnum) return false;
+        if (!alnum && c != '.' && c != '_' && c != '-') return false;
+    }
+    return true;
+}
+
 bool PatchVersion(const std::string& value) {
     if (value.empty() || value.size() > 64) return false;
     const unsigned char first = static_cast<unsigned char>(value.front());
@@ -292,18 +303,7 @@ bool TargetRules(std::string_view target, std::string& why, bool checkReserved) 
 
 }  // namespace
 
-const std::vector<std::string>& PayloadNames() {
-    static const std::vector<std::string> names = {"vstring.bytes", "table_data.bytes", "static-text.r", "startup.r", "onest-font.r",
-                                                   "font-a00.r", "font-b00.r", "settings-ui.r", "story-brief.r",
-                                                   "story-brief-builtin.r"};
-    return names;
-}
-
-bool IsPayloadName(std::string_view name) {
-    for (const std::string& known : PayloadNames())
-        if (name == known) return true;
-    return false;
-}
+bool IsPayloadSourceName(std::string_view name) { return PayloadSourceRules(name); }
 
 bool IsNumericVersion(std::string_view value) { return NumericVersion(std::string(value)); }
 
@@ -546,9 +546,9 @@ bool ParseManifest(std::string_view json, Manifest& out, std::string& error, std
 
     const Json* files = patch->Find("files");
     const std::size_t fileCount = files && files->isArray() ? files->items().size() : 0;
-    if (!files || !files->isArray() || (fileCount != 5 && fileCount != 7 && fileCount != 8 && fileCount != PayloadNames().size()))
-        return fail("E_MANIFEST_SCHEMA", FieldError("patch.files", "must list 5, 7, 8 or 10 payloads"));
-    std::vector<bool> seen(PayloadNames().size(), false);
+    if (!files || !files->isArray() || fileCount < kMinPayloads || fileCount > kMaxPayloads)
+        return fail("E_MANIFEST_SCHEMA", FieldError("patch.files", "must list 5 to 16 payloads"));
+    std::vector<std::string> sources;
     std::vector<std::string> targets;
     std::vector<std::string> basenames;
     std::uint64_t totalSize = 0;
@@ -556,13 +556,12 @@ bool ParseManifest(std::string_view json, Manifest& out, std::string& error, std
         if (!ExactKeys(item, {"source", "target", "before_sha256", "before_size", "sha256", "size"}))
             return fail("E_MANIFEST_SCHEMA", "patch.files[]: has the wrong keys");
         const Json* source = item.Find("source");
-        if (!source || !source->isString() || !IsPayloadName(source->asString()))
-            return fail("E_MANIFEST_SOURCE", FieldError("patch.files[].source", "is not one of the five payloads"));
-        std::size_t nameIndex = 0;
-        for (std::size_t i = 0; i < PayloadNames().size(); ++i)
-            if (PayloadNames()[i] == source->asString()) nameIndex = i;
-        if (seen[nameIndex]) return fail("E_MANIFEST_SOURCE", FieldError("patch.files[].source", "is listed twice"));
-        seen[nameIndex] = true;
+        if (!source || !source->isString() || !IsPayloadSourceName(source->asString()))
+            return fail("E_MANIFEST_SOURCE", FieldError("patch.files[].source", "must match [A-Za-z0-9][A-Za-z0-9._-]{0,63}"));
+        const std::string lowerSource = LowerAscii(source->asString());
+        if (std::find(sources.begin(), sources.end(), lowerSource) != sources.end())
+            return fail("E_MANIFEST_SOURCE", FieldError("patch.files[].source", "is listed twice"));
+        sources.push_back(lowerSource);
         const Json* target = item.Find("target");
         if (!target || !target->isString()) return fail("E_MANIFEST_TARGET", FieldError("patch.files[].target", "must be a string"));
         std::string why;
@@ -588,7 +587,7 @@ bool ParseManifest(std::string_view json, Manifest& out, std::string& error, std
         if (!PositiveSize(item.Find("size"), 1, kPayloadSizeLimit, file.size))
             return fail("E_MANIFEST_SCHEMA", FieldError("patch.files[].size", "must be 1..1073741824"));
         totalSize += file.size;
-        if (totalSize > kArchiveSizeLimit) return fail("E_MANIFEST_SCHEMA", "the five payloads exceed 2147483648 bytes");
+        if (totalSize > kArchiveSizeLimit) return fail("E_MANIFEST_SCHEMA", "the payloads exceed 2147483648 bytes");
         manifest.patch.files.push_back(std::move(file));
     }
     out = std::move(manifest);

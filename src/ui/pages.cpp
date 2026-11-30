@@ -58,7 +58,9 @@ UiModel BuildMain(const AppView& view) {
             model.buttons.push_back({L"restore", L"Вернуть оригинал", false, !busy});
             model.buttons.push_back({L"install", L"Переустановить перевод", false, gateReady});
         } else {
-            model.buttons.push_back({L"install", L"Установить / Обновить перевод", true, gateReady});
+            const std::wstring installAction = view.updateAvailable ? L"Обновить перевод"
+                : view.installed ? L"Переустановить перевод" : L"Установить перевод";
+            model.buttons.push_back({L"install", installAction, true, gateReady});
             model.buttons.push_back({L"restore", L"Вернуть оригинал", false, view.installed && !busy});
         }
         if (view.launcherUpdate) model.buttons.push_back({L"update", L"Обновить BLUEWARD", false, true});

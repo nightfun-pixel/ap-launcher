@@ -21,8 +21,8 @@ namespace blueward {
 
 namespace {
 
-constexpr int kStateSchema = 1;
-constexpr int kJournalSchema = 1;
+constexpr int kStateSchema = 2;
+constexpr int kJournalSchema = 2;
 constexpr std::uint64_t kHeadroom = 64ull << 20;
 constexpr int kSearchDepth = 8;
 constexpr std::size_t kSearchEntries = 200000;
@@ -67,6 +67,7 @@ Json FileJson(const ResolvedFile& file, bool journal) {
     entry.Set("sha256", Json::String(file.sha256));
     entry.Set("size", Json::Int(static_cast<std::int64_t>(file.size)));
     entry.Set("attributes", Json::Int(static_cast<std::int64_t>(file.attributes)));
+    entry.Set("backup_rel", Json::String(file.backupRel));
     if (journal) {
         entry.Set("backup", Json::String(Narrow(file.backupPath)));
         entry.Set("backup_reused", Json::Bool(file.backupReused));
@@ -83,6 +84,7 @@ Json StateJson(const InstallState& state) {
     for (const ResolvedFile& file : state.files) files.Push(FileJson(file, false));
     Json document = Json::Object();
     document.Set("schema", Json::Int(kStateSchema));
+    document.Set("originals_root", Json::String("originals"));
     document.Set("game_root", Json::String(Narrow(state.gameRoot)));
     document.Set("patch_version", Json::String(state.patchVersion));
     document.Set("game_version", Json::String(state.gameVersion));
@@ -109,7 +111,8 @@ Json JournalJson(const InstallState& state, const std::string& status) {
     return document;
 }
 
-bool ParseFileEntry(const Json& entry, bool journal, ResolvedFile& file, std::string& error) {
+bool ParseFileEntry(const Json& entry, bool journal, const std::wstring& stateRoot, const std::string& revision, ResolvedFile& file,
+                    std::string& error) {
     const Json* source = entry.Find("source");
     const Json* target = entry.Find("target");
     const Json* resolved = entry.Find("resolved_target");
@@ -134,7 +137,24 @@ bool ParseFileEntry(const Json& entry, bool journal, ResolvedFile& file, std::st
     file.sha256 = newHash->asString();
     file.size = static_cast<std::uint64_t>(newSize->asInt());
     file.attributes = attributes && attributes->isInteger() ? static_cast<DWORD>(attributes->asInt()) : FILE_ATTRIBUTE_NORMAL;
-    file.backupPath = BackupPathFor(file.targetPath);
+    file.backupRel.clear();
+    file.backupPath.clear();
+    std::string pathError;
+    const Json* rel = entry.Find("backup_rel");
+    if (rel && rel->isString() && !rel->asString().empty()) {
+        std::wstring slot;
+        if (!ResolveOriginalsRelative(stateRoot, rel->asString(), slot, pathError)) {
+            error = "a state entry has an unsafe backup path";
+            return false;
+        }
+        file.backupRel = rel->asString();
+        file.backupPath = slot;
+    } else {
+        // Schema 1: install.json gets the derived slot, a journal keeps its recorded sibling.
+        OriginalsRelative(revision, file.target, file.backupRel, pathError);
+        const Json* legacy = journal ? entry.Find("backup") : nullptr;
+        file.backupPath = legacy && legacy->isString() ? Widen(legacy->asString()) : BackupPathFor(file.targetPath);
+    }
     if (journal) {
         const Json* reused = entry.Find("backup_reused");
         const Json* committed = entry.Find("committed");
@@ -148,7 +168,8 @@ bool ParseFileEntry(const Json& entry, bool journal, ResolvedFile& file, std::st
     return true;
 }
 
-bool ReadStateFile(const std::wstring& path, InstallState& state, std::string& status, std::string& error) {
+bool ReadStateFile(const std::wstring& path, InstallState& state, std::string& status, std::string& error,
+                   const std::wstring& stateRoot) {
     state = {};
     status.clear();
     std::string bytes;
@@ -163,7 +184,7 @@ bool ReadStateFile(const std::wstring& path, InstallState& state, std::string& s
         return false;
     }
     const Json* schema = document.Find("schema");
-    if (!schema || !schema->isInteger() || schema->asInt() != kStateSchema) {
+    if (!schema || !schema->isInteger() || (schema->asInt() != 1 && schema->asInt() != kStateSchema)) {
         error = "unsupported state schema";
         return false;
     }
@@ -172,7 +193,7 @@ bool ReadStateFile(const std::wstring& path, InstallState& state, std::string& s
         error = "the state file has no game_root";
         return false;
     }
-    state.schema = kStateSchema;
+    state.schema = static_cast<int>(schema->asInt());
     state.gameRoot = Widen(gameRoot->asString());
     const Json* patch = document.Find("patch_version");
     if (patch && patch->isString()) state.patchVersion = patch->asString();
@@ -194,7 +215,7 @@ bool ReadStateFile(const std::wstring& path, InstallState& state, std::string& s
     const bool journal = !status.empty();
     for (const Json& entry : files->items()) {
         ResolvedFile file;
-        if (!ParseFileEntry(entry, journal, file, error)) return false;
+        if (!ParseFileEntry(entry, journal, stateRoot, state.resourceRevision, file, error)) return false;
         state.files.push_back(std::move(file));
     }
     return true;
@@ -329,8 +350,22 @@ bool ReplaceWithNew(const std::wstring& target, const std::wstring& staged, cons
     return true;
 }
 
-bool Rollback(const InstallState& state, const std::wstring& journalDir, bool& complete, std::vector<std::wstring>& failed) {
+bool BackupMatches(const std::wstring& path, std::uint64_t size, const std::string& sha256) {
+    std::string hash;
+    return FileExists(path) && FileSize(path) == size && Sha256File(path, hash) && hash == sha256;
+}
+
+bool UnderDir(const std::wstring& dir, const std::wstring& path) {
+    std::wstring root = FullPath(dir), child = FullPath(path);
+    for (wchar_t& c : root) c = static_cast<wchar_t>(towlower(c));
+    for (wchar_t& c : child) c = static_cast<wchar_t>(towlower(c));
+    return child.size() > root.size() && child.compare(0, root.size(), root) == 0 && child[root.size()] == L'\\';
+}
+
+bool Rollback(const InstallState& state, const std::wstring& stateRoot, const std::wstring& journalDir, bool& complete,
+              std::vector<std::wstring>& failed) {
     complete = true;
+    std::vector<std::string> restored;
     for (auto it = state.files.rbegin(); it != state.files.rend(); ++it) {
         const ResolvedFile& file = *it;
         std::string hash;
@@ -338,8 +373,7 @@ bool Rollback(const InstallState& state, const std::wstring& journalDir, bool& c
             RemoveFile(file.targetPath + L".blueward-new");
             continue;
         }
-        if (!FileExists(file.backupPath) || FileSize(file.backupPath) != file.beforeSize || !Sha256File(file.backupPath, hash) ||
-            hash != file.beforeSha256) {
+        if (!BackupMatches(file.backupPath, file.beforeSize, file.beforeSha256)) {
             failed.push_back(BaseName(file.targetPath));
             complete = false;
             continue;
@@ -352,14 +386,21 @@ bool Rollback(const InstallState& state, const std::wstring& journalDir, bool& c
         }
         if (file.attributes != INVALID_FILE_ATTRIBUTES) SetFileAttributesW(file.targetPath.c_str(), file.attributes);
         RemoveFile(file.backupPath);
+        restored.push_back(file.target);
         RemoveFile(file.targetPath + L".blueward-new");
+    }
+    if (!restored.empty()) {
+        std::string error;
+        RemoveOriginals(stateRoot, restored, error);
     }
     if (!journalDir.empty() && complete) DeleteTree(journalDir);
     return complete;
 }
 
-void RemoveCreatedBackups(const std::vector<std::wstring>& paths) {
+void RemoveCreatedBackups(const std::wstring& stateRoot, const std::vector<std::wstring>& paths, const std::vector<std::string>& targets) {
     for (const std::wstring& path : paths) RemoveFile(path);
+    std::string error;
+    RemoveOriginals(stateRoot, targets, error);
 }
 
 class GameLock {
@@ -423,7 +464,7 @@ bool InstalledVersion(const std::wstring& stateRoot, std::string& version, std::
     if (!HasInstallState(stateRoot)) return false;
     InstallState state;
     std::string status, error;
-    if (!ReadStateFile(InstallStatePath(stateRoot), state, status, error)) return false;
+    if (!ReadStateFile(InstallStatePath(stateRoot), state, status, error, stateRoot)) return false;
     version = state.patchVersion;
     if (installedAt) *installedAt = Widen(state.installedAt);
     return true;
@@ -501,9 +542,9 @@ bool BuildPlan(const Manifest& manifest, const std::wstring& gameDir, InstallPla
         resolved.attributes = attributes == INVALID_FILE_ATTRIBUTES ? FILE_ATTRIBUTE_NORMAL : attributes;
         plan.files.push_back(std::move(resolved));
     }
-    if (plan.files.size() != 5 && plan.files.size() != 7 && plan.files.size() != 8 && plan.files.size() != PayloadNames().size()) {
+    if (plan.files.size() < kMinPayloads || plan.files.size() > kMaxPayloads) {
         plan.errorCode = "E_MANIFEST_SCHEMA";
-        error = "the manifest does not list 5, 7, 8 or 10 payloads";
+        error = "the manifest does not list 5 to 16 payloads";
         return false;
     }
     return true;
@@ -541,7 +582,8 @@ GateResult CheckBefore(const InstallPlan& plan, const std::wstring& stateRoot, s
     if (usedManaged) *usedManaged = false;
     InstallState managed;
     std::string managedStatus, managedError;
-    const bool managedValid = HasInstallState(stateRoot) && ReadStateFile(InstallStatePath(stateRoot), managed, managedStatus, managedError) &&
+    const bool managedValid = HasInstallState(stateRoot) &&
+                              ReadStateFile(InstallStatePath(stateRoot), managed, managedStatus, managedError, stateRoot) &&
                               IsSamePath(managed.gameRoot, plan.gameDir);
     for (const ResolvedFile& file : plan.files) {
         const std::wstring name = BaseName(file.targetPath);
@@ -553,10 +595,14 @@ GateResult CheckBefore(const InstallPlan& plan, const std::wstring& stateRoot, s
         if (managedValid) {
             for (const ResolvedFile& entry : managed.files) {
                 if (entry.target != file.target) continue;
-                std::string current, backupHash;
-                if (Sha256File(file.targetPath, current) && current == entry.sha256 && FileExists(file.backupPath) &&
-                    FileSize(file.backupPath) == file.beforeSize && Sha256File(file.backupPath, backupHash) &&
-                    backupHash == file.beforeSha256) {
+                std::wstring slot;
+                std::string slotError;
+                const bool haveSlot =
+                    !entry.backupRel.empty() && ResolveOriginalsRelative(stateRoot, entry.backupRel, slot, slotError);
+                std::string current;
+                if (Sha256File(file.targetPath, current) && current == entry.sha256 &&
+                    ((haveSlot && BackupMatches(slot, file.beforeSize, file.beforeSha256)) ||
+                     BackupMatches(BackupPathFor(file.targetPath), file.beforeSize, file.beforeSha256))) {
                     reused = true;
                     if (usedManaged) *usedManaged = true;
                 }
@@ -645,7 +691,7 @@ bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const st
     if (HasInstallState(stateRoot)) {
         InstallState existing;
         std::string status, error;
-        if (ReadStateFile(InstallStatePath(stateRoot), existing, status, error) && IsSamePath(existing.gameRoot, plan.gameDir) &&
+        if (ReadStateFile(InstallStatePath(stateRoot), existing, status, error, stateRoot) && IsSamePath(existing.gameRoot, plan.gameDir) &&
             CheckAfter(plan)) {
             report.alreadyCurrent = true;
             report.installed = static_cast<int>(plan.files.size());
@@ -746,6 +792,12 @@ bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const st
     state.manifestSha256 = plan.manifestSha256;
     state.installedAt = IsoTimestamp();
     state.files = plan.files;
+    for (ResolvedFile& file : state.files) {
+        std::string slotError;
+        if (!OriginalsPath(stateRoot, plan.resourceRevision, file.target, file.backupPath, slotError) ||
+            !OriginalsRelative(plan.resourceRevision, file.target, file.backupRel, slotError))
+            return fail("E_MANIFEST_TARGET", L"Недопустимое имя файла для резервной копии: " + BaseName(file.targetPath) + L".");
+    }
 
     const std::wstring journalDir = JournalName(backupsRoot);
     if (!MakeDirs(journalDir)) return fail("E_STATE_WRITE", L"Не удалось создать папку журнала установки.");
@@ -757,15 +809,19 @@ bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const st
     report.journalDir = journalDir;
 
     std::vector<std::wstring> createdBackups;
+    std::vector<std::string> createdTargets;
+    auto discardCreated = [&] {
+        RemoveCreatedBackups(stateRoot, createdBackups, createdTargets);
+        createdBackups.clear();
+        createdTargets.clear();
+    };
     for (ResolvedFile& file : state.files) {
         if (FileExists(file.backupPath)) {
-            std::string backupHash;
-            if (FileSize(file.backupPath) != file.beforeSize || !Sha256File(file.backupPath, backupHash) ||
-                backupHash != file.beforeSha256) {
+            if (!BackupMatches(file.backupPath, file.beforeSize, file.beforeSha256)) {
                 bool complete = false;
                 std::vector<std::wstring> failed;
-                Rollback(state, journalDir, complete, failed);
-                RemoveCreatedBackups(createdBackups);
+                Rollback(state, stateRoot, journalDir, complete, failed);
+                discardCreated();
                 return fail("E_BACKUP_CONFLICT", L"Резервная копия " + BaseName(file.backupPath) + L" не совпадает с оригиналом. Удалите её и повторите.");
             }
             file.backupReused = true;
@@ -775,21 +831,33 @@ bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const st
             if (!BackupOnce(file.targetPath, file.backupPath, created, backupError)) {
                 bool complete = false;
                 std::vector<std::wstring> failed;
-                Rollback(state, journalDir, complete, failed);
-                RemoveCreatedBackups(createdBackups);
+                Rollback(state, stateRoot, journalDir, complete, failed);
+                discardCreated();
                 return fail("E_BACKUP_CREATE", L"Не удалось сохранить резервную копию " + BaseName(file.targetPath) + L": " + Widen(backupError));
             }
-            if (created) createdBackups.push_back(file.backupPath);
-            std::string backupHash;
-            if (FileSize(file.backupPath) != file.beforeSize || !Sha256File(file.backupPath, backupHash) ||
-                backupHash != file.beforeSha256) {
+            if (created) {
+                createdBackups.push_back(file.backupPath);
+                createdTargets.push_back(file.target);
+            }
+            if (!BackupMatches(file.backupPath, file.beforeSize, file.beforeSha256)) {
                 bool complete = false;
                 std::vector<std::wstring> failed;
-                Rollback(state, journalDir, complete, failed);
-                RemoveCreatedBackups(createdBackups);
+                Rollback(state, stateRoot, journalDir, complete, failed);
+                discardCreated();
                 return fail("E_BACKUP_CREATE", L"Резервная копия " + BaseName(file.backupPath) + L" не прошла проверку.");
             }
         }
+        OriginalEntry original;
+        original.target = file.target;
+        original.stored = file.backupRel;
+        original.beforeSha256 = file.beforeSha256;
+        original.beforeSize = file.beforeSize;
+        original.revision = plan.resourceRevision;
+        original.patchVersion = plan.patchVersion;
+        original.storedAt = IsoTimestamp();
+        original.origin = file.backupReused ? "adopted" : "install";
+        std::string indexError;
+        if (!UpsertOriginal(stateRoot, original, indexError)) LogWarn(L"не удалось записать index.json: " + Widen(indexError));
         WriteJournal(journalDir, state, "backing_up", writeError);
     }
     WriteJournal(journalDir, state, "applying", writeError);
@@ -818,7 +886,7 @@ bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const st
         WriteJournal(journalDir, state, "applying", writeError);
     }
     if (failure.empty()) {
-        // Final identity check after all five replacements.
+        // Final identity check after every replacement.
         for (const ResolvedFile& file : state.files) {
             std::string hash;
             if (!FileExists(file.targetPath) || FileSize(file.targetPath) != file.size || !Sha256File(file.targetPath, hash) ||
@@ -832,21 +900,22 @@ bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const st
         phase(InstallPhase::Installing);
         bool complete = false;
         std::vector<std::wstring> failed;
-        Rollback(state, journalDir, complete, failed);
+        Rollback(state, stateRoot, journalDir, complete, failed);
         report.journalDir = journalDir;
         if (!complete) {
             WriteJournal(journalDir, state, "rollback_failed", writeError);
             return fail("E_ROLLBACK_INCOMPLETE",
                         L"Откат выполнен не полностью. Не восстановлены: " + JoinErrors(failed) + L". Журнал: " + journalDir);
         }
-        RemoveCreatedBackups(createdBackups);
+        discardCreated();
         return fail(failureCode.c_str(), failure + L" Все изменённые файлы возвращены к оригиналу.");
     }
 
     if (!WriteState(InstallStatePath(stateRoot), state, writeError)) {
         bool complete = false;
         std::vector<std::wstring> failed;
-        Rollback(state, journalDir, complete, failed);
+        Rollback(state, stateRoot, journalDir, complete, failed);
+        if (complete) discardCreated();
         return fail("E_STATE_WRITE", L"Не удалось записать состояние установки: " + Widen(writeError));
     }
     WriteJournal(journalDir, state, "committed", writeError);
@@ -877,7 +946,7 @@ bool RestoreInstall(const std::wstring& gameDir, const std::wstring& stateRoot, 
     }
     InstallState state;
     std::string status, readError;
-    if (!ReadStateFile(path, state, status, readError)) {
+    if (!ReadStateFile(path, state, status, readError, stateRoot)) {
         if (code) *code = "E_STATE_READ";
         message = L"Состояние установки повреждено: " + Widen(readError);
         return false;
@@ -889,16 +958,18 @@ bool RestoreInstall(const std::wstring& gameDir, const std::wstring& stateRoot, 
     }
     std::vector<ResolvedFile> failed;
     std::vector<std::wstring> errors;
+    bool backupFailure = false;
     for (ResolvedFile& file : state.files) {
+        const std::wstring recorded = file.targetPath;
         std::wstring target;
-        if (!SafeJoin(gameDir, file.target, target)) {
+        std::string targetWhy;
+        if (!SafeJoin(gameDir, file.target, target) || !IsAllowedPatchTarget(file.target, targetWhy)) {
             failed.push_back(file);
             errors.push_back(L"недопустимый путь в состоянии: " + Widen(file.target));
             if (code) *code = "E_RESTORE_TARGET";
             continue;
         }
         file.targetPath = target;
-        file.backupPath = BackupPathFor(target);
         std::string hash;
         if (FileExists(target) && Sha256File(target, hash) && hash == file.beforeSha256) continue;
         if (!FileExists(target) && !DirExists(ParentDir(target))) {
@@ -907,19 +978,67 @@ bool RestoreInstall(const std::wstring& gameDir, const std::wstring& stateRoot, 
             if (code) *code = "E_RESTORE_TARGET";
             continue;
         }
-        std::string backupHash;
-        if (!FileExists(file.backupPath) || FileSize(file.backupPath) != file.beforeSize || !Sha256File(file.backupPath, backupHash) ||
-            backupHash != file.beforeSha256) {
-            failed.push_back(file);
-            errors.push_back(L"резервная копия не найдена или повреждена: " + BaseName(target));
-            if (code) *code = "E_RESTORE_BACKUP";
-            continue;
-        }
+        std::wstring slot;
+        std::string slotError;
+        const bool haveSlot = !file.backupRel.empty() && ResolveOriginalsRelative(stateRoot, file.backupRel, slot, slotError);
+        const std::wstring sibling = BackupPathFor(target);
+        std::wstring legacy = BackupPathFor(recorded);
+        if (!UnderDir(gameDir, legacy) || IsSamePath(legacy, sibling)) legacy.clear();
+        const bool slotPresent = haveSlot && FileExists(slot);
+        const bool siblingPresent = FileExists(sibling) || (!legacy.empty() && FileExists(legacy));
+        bool restored = false;
         std::string copyError;
-        if (!CopyFileAtomic(file.backupPath, target, copyError) || !Sha256File(target, hash) || hash != file.beforeSha256) {
+        std::wstring copyFailure;
+        auto failedCopy = [&] {
+            if (copyFailure.empty())
+                copyFailure = L"не удалось вернуть " + BaseName(target) + L": " +
+                              (copyError.empty() ? std::wstring(L"проверка не прошла") : Widen(copyError));
+        };
+        if (haveSlot && BackupMatches(slot, file.beforeSize, file.beforeSha256)) {
+            if (CopyFileAtomic(slot, target, copyError) && Sha256File(target, hash) && hash == file.beforeSha256) restored = true;
+            else failedCopy();
+        } else {
+            std::wstring source;
+            if (BackupMatches(sibling, file.beforeSize, file.beforeSha256)) source = sibling;
+            else if (!legacy.empty() && BackupMatches(legacy, file.beforeSize, file.beforeSha256)) source = legacy;
+            if (!source.empty()) {
+                if (haveSlot && MakeDirs(ParentDir(slot)) && CopyFileAtomic(source, slot, copyError) &&
+                    BackupMatches(slot, file.beforeSize, file.beforeSha256)) {
+                    OriginalEntry healed;
+                    healed.target = file.target;
+                    healed.stored = file.backupRel;
+                    healed.beforeSha256 = file.beforeSha256;
+                    healed.beforeSize = file.beforeSize;
+                    healed.revision = state.resourceRevision;
+                    healed.patchVersion = state.patchVersion;
+                    healed.storedAt = IsoTimestamp();
+                    healed.origin = "migrated-sibling";
+                    std::string indexError;
+                    if (!UpsertOriginal(stateRoot, healed, indexError)) LogWarn(L"не удалось записать index.json: " + Widen(indexError));
+                    source = slot;
+                }
+                copyError.clear();
+                if (CopyFileAtomic(source, target, copyError) && Sha256File(target, hash) && hash == file.beforeSha256) restored = true;
+                else failedCopy();
+            }
+        }
+        if (!restored) {
             failed.push_back(file);
-            errors.push_back(L"не удалось вернуть " + BaseName(target) + L": " + Widen(copyError));
-            if (code) *code = "E_RESTORE_TARGET";
+            if (!copyFailure.empty()) {
+                errors.push_back(copyFailure);
+                if (code) *code = "E_RESTORE_TARGET";
+                backupFailure = true;
+                continue;
+            }
+            const bool patched = FileExists(target) && Sha256File(target, hash) && hash == file.sha256;
+            if (patched && !slotPresent && !siblingPresent) {
+                errors.push_back(L"оригинал утерян, файлы игры нужно скачать заново: " + BaseName(target));
+                if (code) *code = "E_RESTORE_NO_ORIGINAL";
+            } else {
+                errors.push_back(L"резервная копия не найдена или повреждена: " + BaseName(target));
+                if (code) *code = "E_RESTORE_BACKUP";
+                backupFailure = true;
+            }
             continue;
         }
         if (file.attributes != INVALID_FILE_ATTRIBUTES) SetFileAttributesW(target.c_str(), file.attributes);
@@ -929,7 +1048,7 @@ bool RestoreInstall(const std::wstring& gameDir, const std::wstring& stateRoot, 
         partial.files = failed;
         std::string writeError;
         WriteState(path, partial, writeError);
-        if (code) *code = "E_RESTORE_PARTIAL";
+        if (code) *code = backupFailure ? "E_RESTORE_PARTIAL" : "E_RESTORE_NO_ORIGINAL";
         message = msg::FromUtf8(msg::kRestorePartial) + L"\n" + JoinErrors(errors);
         return false;
     }
@@ -941,14 +1060,15 @@ bool RestoreInstall(const std::wstring& gameDir, const std::wstring& stateRoot, 
     return true;
 }
 
-bool FindUnfinishedJournal(const std::wstring& gameDir, const std::wstring& backupsRoot, std::wstring& journalDir) {
+bool FindUnfinishedJournal(const std::wstring& gameDir, const std::wstring& stateRoot, const std::wstring& backupsRoot,
+                           std::wstring& journalDir) {
     journalDir.clear();
     int checked = 0;
     for (const std::wstring& dir : JournalDirs(backupsRoot)) {
         if (++checked > 20) break;
         InstallState state;
         std::string status, error;
-        if (!ReadStateFile(dir + L"\\journal.json", state, status, error)) continue;
+        if (!ReadStateFile(dir + L"\\journal.json", state, status, error, stateRoot)) continue;
         if (!IsSamePath(state.gameRoot, gameDir)) continue;
         if (status == "backing_up" || status == "applying" || status == "rollback_failed") {
             journalDir = dir;
@@ -958,8 +1078,80 @@ bool FindUnfinishedJournal(const std::wstring& gameDir, const std::wstring& back
     return false;
 }
 
-bool RecoverJournal(const std::wstring& gameDir, const std::wstring& backupsRoot, const RunningProbe& gameRunning, std::wstring& message,
-                    std::string* code) {
+int MigrateOriginals(const std::wstring& gameDir, const std::wstring& stateRoot) {
+    if (!HasInstallState(stateRoot)) return 0;
+    InstallState state;
+    std::string status, error;
+    if (!ReadStateFile(InstallStatePath(stateRoot), state, status, error, stateRoot) || !IsSamePath(state.gameRoot, gameDir)) return 0;
+    std::vector<OriginalEntry> index;
+    ReadOriginalsIndex(stateRoot, index);
+    auto indexed = [&](const std::string& target) {
+        const std::string lower = LowerAscii(target);
+        return std::any_of(index.begin(), index.end(),
+                           [&](const OriginalEntry& entry) { return LowerAscii(entry.target) == lower; });
+    };
+    int migrated = 0;
+    for (const ResolvedFile& file : state.files) {
+        std::wstring slot;
+        std::string why;
+        if (!OriginalsPath(stateRoot, state.resourceRevision, file.target, slot, why)) {
+            LogWarn(L"резервная копия не перенесена: " + Widen(why));
+            continue;
+        }
+        if (FileExists(slot)) {
+            if (!indexed(file.target) && BackupMatches(slot, file.beforeSize, file.beforeSha256)) {
+                OriginalEntry adopted;
+                adopted.target = file.target;
+                adopted.stored = file.backupRel;
+                adopted.beforeSha256 = file.beforeSha256;
+                adopted.beforeSize = file.beforeSize;
+                adopted.revision = state.resourceRevision;
+                adopted.patchVersion = state.patchVersion;
+                adopted.storedAt = IsoTimestamp();
+                adopted.origin = "adopted";
+                std::string indexError;
+                if (!UpsertOriginal(stateRoot, adopted, indexError)) LogWarn(L"не удалось записать index.json: " + Widen(indexError));
+            }
+            continue;
+        }
+        std::wstring target;
+        if (!SafeJoin(gameDir, file.target, target)) continue;
+        const std::wstring canonical = BackupPathFor(target);
+        std::wstring recorded = BackupPathFor(file.targetPath);
+        if (!UnderDir(gameDir, recorded) || IsSamePath(recorded, canonical)) recorded.clear();
+        std::wstring source;
+        if (BackupMatches(canonical, file.beforeSize, file.beforeSha256)) source = canonical;
+        else if (!recorded.empty() && BackupMatches(recorded, file.beforeSize, file.beforeSha256)) source = recorded;
+        if (source.empty()) continue;
+        std::string copyError;
+        if (!MakeDirs(ParentDir(slot)) || !CopyFileAtomic(source, slot, copyError) ||
+            !BackupMatches(slot, file.beforeSize, file.beforeSha256)) {
+            LogWarn(L"не удалось перенести резервную копию " + BaseName(target) + L": " + Widen(copyError));
+            RemoveFile(slot);
+            continue;
+        }
+        OriginalEntry entry;
+        entry.target = file.target;
+        entry.stored = file.backupRel;
+        entry.beforeSha256 = file.beforeSha256;
+        entry.beforeSize = file.beforeSize;
+        entry.revision = state.resourceRevision;
+        entry.patchVersion = state.patchVersion;
+        entry.storedAt = IsoTimestamp();
+        entry.origin = "migrated-sibling";
+        if (!UpsertOriginal(stateRoot, entry, copyError)) {
+            LogWarn(L"не удалось записать index.json: " + Widen(copyError));
+            RemoveFile(slot);
+            continue;
+        }
+        LogInfo(L"резервная копия перенесена в состояние: " + BaseName(target));
+        ++migrated;
+    }
+    return migrated;
+}
+
+bool RecoverJournal(const std::wstring& gameDir, const std::wstring& stateRoot, const std::wstring& backupsRoot,
+                    const RunningProbe& gameRunning, std::wstring& message, std::string* code) {
     message.clear();
     if (code) code->clear();
     if (gameRunning && gameRunning()) {
@@ -968,21 +1160,21 @@ bool RecoverJournal(const std::wstring& gameDir, const std::wstring& backupsRoot
         return false;
     }
     std::wstring dir;
-    if (!FindUnfinishedJournal(gameDir, backupsRoot, dir)) {
+    if (!FindUnfinishedJournal(gameDir, stateRoot, backupsRoot, dir)) {
         if (code) *code = "E_RESTORE_NONE";
         message = msg::FromUtf8(msg::kRestoreNone);
         return true;
     }
     InstallState state;
     std::string status, error;
-    if (!ReadStateFile(dir + L"\\journal.json", state, status, error)) {
+    if (!ReadStateFile(dir + L"\\journal.json", state, status, error, stateRoot)) {
         if (code) *code = "E_STATE_READ";
         message = L"Журнал установки повреждён: " + Widen(error);
         return false;
     }
     bool complete = false;
     std::vector<std::wstring> failed;
-    Rollback(state, dir, complete, failed);
+    Rollback(state, stateRoot, dir, complete, failed);
     if (!complete) {
         if (code) *code = "E_ROLLBACK_INCOMPLETE";
         message = L"Завершить откат не удалось: " + JoinErrors(failed) + L". Журнал: " + dir;
@@ -1003,7 +1195,7 @@ LocalGate EvaluateLocalState(const std::wstring& gameDir, const std::wstring& st
     }
     InstallState state;
     std::string status, error;
-    if (HasInstallState(stateRoot) && ReadStateFile(InstallStatePath(stateRoot), state, status, error) &&
+    if (HasInstallState(stateRoot) && ReadStateFile(InstallStatePath(stateRoot), state, status, error, stateRoot) &&
         IsSamePath(state.gameRoot, gameDir)) {
         gate.state = LocalState::Installed;
         gate.canInstall = true;

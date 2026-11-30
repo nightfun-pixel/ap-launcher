@@ -37,6 +37,18 @@ inline const std::vector<std::string>& Targets() {
     return targets;
 }
 
+// Payloads beyond the legacy five get a unique synthetic source and target, so a fixture can grow
+// to the 16-payload limit without touching the installed game.
+inline std::string SourceName(std::size_t index) {
+    if (index < Sources().size()) return Sources()[index];
+    return "extra-" + std::to_string(index - Sources().size()) + ".bytes";
+}
+
+inline std::string TargetName(std::size_t index) {
+    if (index < Targets().size()) return Targets()[index];
+    return "AzurPromiliaJP_Data/.res/extra_package/BundleFiles/extra-payload-" + std::to_string(index - Targets().size()) + ".r";
+}
+
 inline std::wstring ToWideSlash(const std::string& relative) {
     std::wstring wide = blueward::Widen(relative);
     for (wchar_t& c : wide)
@@ -65,6 +77,9 @@ struct Synthetic {
     blueward::Manifest manifest;
     std::vector<std::string> before;
     std::vector<std::string> after;
+    std::vector<std::wstring> targetPaths;
+
+    const std::wstring& TargetPath(std::size_t index) const { return targetPaths[index]; }
 };
 
 inline std::string SerializeManifest(const blueward::Manifest& manifest) {
@@ -99,10 +114,15 @@ inline std::string SerializeManifest(const blueward::Manifest& manifest) {
     return blueward::DumpJson(document);
 }
 
-// Builds <root>\AZUPRO_JP with the game marker, the version files and the five original targets,
-// plus <root>\patch.zip and a parsed manifest that describes them.
-inline bool Build(const std::wstring& root, const std::wstring& revision, Synthetic& out, std::string& error) {
+// Builds <root>\AZUPRO_JP with the game marker, the version files and `payloadCount` original
+// targets (5..16), plus <root>\patch.zip and a parsed manifest that describes them.
+inline bool Build(const std::wstring& root, const std::wstring& revision, Synthetic& out, std::string& error,
+                  std::size_t payloadCount = 5) {
     out = {};
+    if (payloadCount < blueward::kMinPayloads || payloadCount > blueward::kMaxPayloads) {
+        error = "the synthetic payload count is outside 5..16";
+        return false;
+    }
     out.root = root;
     out.gameDir = root + L"\\AZUPRO_JP";
     out.zipPath = root + L"\\patch.zip";
@@ -153,10 +173,11 @@ inline bool Build(const std::wstring& root, const std::wstring& revision, Synthe
     out.manifest.patch.sha256 = "0000000000000000000000000000000000000000000000000000000000000000";
 
     std::vector<testzip::Item> items;
-    for (std::size_t i = 0; i < Sources().size(); ++i) {
+    for (std::size_t i = 0; i < payloadCount; ++i) {
         out.before.push_back(BeforeBody(i));
         out.after.push_back(AfterBody(i));
-        const std::wstring target = TargetPath(out.gameDir, i);
+        const std::wstring target = out.gameDir + L"\\" + ToWideSlash(TargetName(i));
+        out.targetPaths.push_back(target);
         blueward::MakeDirs(blueward::ParentDir(target));
         std::string writeError;
         if (!blueward::WriteFileAtomic(target, out.before[i], writeError)) {
@@ -167,15 +188,15 @@ inline bool Build(const std::wstring& root, const std::wstring& revision, Synthe
         blueward::Sha256String(out.after[i], hash);
         blueward::Sha256String(out.before[i], beforeHash);
         blueward::PatchFile file;
-        file.source = Sources()[i];
-        file.target = Targets()[i];
+        file.source = SourceName(i);
+        file.target = TargetName(i);
         file.beforeSha256 = beforeHash;
         file.beforeSize = out.before[i].size();
         file.sha256 = hash;
         file.size = out.after[i].size();
         out.manifest.patch.files.push_back(file);
         testzip::Item item;
-        item.name = Sources()[i];
+        item.name = file.source;
         item.data = out.after[i];
         item.deflate = i % 2 == 1;
         items.push_back(std::move(item));
@@ -215,6 +236,73 @@ inline std::wstring BuiltinVersionPath(const std::wstring& gameDir, const std::w
 inline std::wstring DeltaManifestPath(const std::wstring& gameDir, const std::wstring& package, const std::wstring& revision) {
     return gameDir + L"\\AzurPromiliaJP_Data\\.res\\" + package + L"\\ManifestFiles\\0release_" + package + L"_" + revision + L".bytes";
 }
+
+inline std::wstring DeltaHashPath(const std::wstring& gameDir, const std::wstring& package, const std::wstring& revision) {
+    return gameDir + L"\\AzurPromiliaJP_Data\\.res\\" + package + L"\\ManifestFiles\\0release_" + package + L"_" + revision + L".hash";
+}
+
+// The YooAsset 2.3.1 header a delta manifest starts with: "OOY\0", the file version, three flags,
+// two i32 settings, then the pipeline, package, revision and note strings. The launcher reads only
+// these 512 bytes; the body below is filler with the right length prefix.
+inline std::string DeltaManifestBytes(const std::string& package, const std::string& revision,
+                                      const std::string& version = "2.3.1") {
+    auto field = [](const std::string& value) {
+        std::string out(1, static_cast<char>(value.size() & 0xFF));
+        out.push_back(static_cast<char>((value.size() >> 8) & 0xFF));
+        out += value;
+        return out;
+    };
+    std::string bytes = "OOY";
+    bytes.push_back('\0');
+    bytes += field(version);
+    bytes.push_back('\0');
+    bytes.push_back('\1');
+    bytes.push_back('\0');
+    bytes.append(4, '\0');  // OutputNameStyle
+    bytes.append(4, '\0');  // BuildBundleType
+    bytes += field("RawFileBuildPipeline");
+    bytes += field(package);
+    bytes += field(revision);
+    bytes += field("");
+    bytes += field("body-begins-here");
+    return bytes;
+}
+
+inline bool WriteTestFile(const std::wstring& path, const std::string& bytes) {
+    std::string error;
+    return blueward::MakeDirs(blueward::ParentDir(path)) && blueward::WriteFileAtomic(path, bytes, error);
+}
+
+// Writes `bytes` as the manifest and the matching MD5 as its `.hash`; `bytes` may disagree with the
+// file name, which is what the negative cases need.
+inline bool WriteDeltaManifestRaw(const std::wstring& gameDir, const std::wstring& package, const std::wstring& revision,
+                                  const std::string& bytes, const std::string& hashText = {}) {
+    if (!WriteTestFile(DeltaManifestPath(gameDir, package, revision), bytes)) return false;
+    std::string digest = hashText;
+    if (digest.empty() && !blueward::Md5String(bytes, digest)) return false;
+    return WriteTestFile(DeltaHashPath(gameDir, package, revision), digest);
+}
+
+// A consistent name/header/hash triple for <package> at <revision>.
+inline bool WriteDeltaManifest(const std::wstring& gameDir, const std::wstring& package, const std::wstring& revision) {
+    return WriteDeltaManifestRaw(gameDir, package, revision,
+                                 DeltaManifestBytes(blueward::Narrow(package), blueward::Narrow(revision)));
+}
+
+// The four delta-capable packages; static_package never ships a delta manifest.
+inline bool WriteDeltaSet(const std::wstring& gameDir, const std::wstring& revision) {
+    for (const wchar_t* package : {L"default_package", L"raw_base_package", L"raw_nostreaming_package", L"raw_streaming_package"})
+        if (!WriteDeltaManifest(gameDir, package, revision)) return false;
+    return true;
+}
+
+inline bool WriteBuiltinPackage(const std::wstring& gameDir, const std::wstring& package, const std::wstring& revision) {
+    const std::wstring dir = gameDir + L"\\AzurPromiliaJP_Data\\StreamingAssets\\.res\\" + package;
+    return WriteTestFile(dir + L"\\0release_" + package + L"_" + revision + L".version", blueward::Narrow(revision)) &&
+           WriteTestFile(dir + L"\\0release_" + package + L"_" + revision + L".hash", std::string(32, '0'));
+}
+
+inline std::wstring DeltaRootOf(const std::wstring& gameDir) { return gameDir + L"\\AzurPromiliaJP_Data\\.res"; }
 
 // Rewrites one target with arbitrary bytes (to test the before gate).
 inline bool Damage(const std::wstring& gameDir, std::size_t index, const std::string& bytes) {

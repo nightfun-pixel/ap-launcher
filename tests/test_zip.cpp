@@ -43,7 +43,7 @@ void RunZipTests() {
         CHECK(Extract(zip, Five(), dest, error));
     }
     {
-        // T-080: a validated sixth entry is ignored, seven is too many, four is incomplete.
+        // T-080: extra validated entries are ignored, seventeen is over the cap, four is incomplete.
         const std::wstring zip6 = testutil::Path(L"zip-six.zip");
         std::vector<testzip::Item> six;
         for (const std::string& name : Five()) six.push_back(Item(name, "data"));
@@ -59,7 +59,16 @@ void RunZipTests() {
         seven.push_back(Item("extra.txt", "extra"));
         CHECK(testzip::Write(zip7, seven, error));
         std::string code;
-        CHECK(!Extract(zip7, Five(), testutil::Path(L"zip-seven-out"), error, &code));
+        CHECK(Extract(zip7, Five(), testutil::Path(L"zip-seven-out"), error, &code));
+        CHECK(code.empty());
+
+        std::vector<testzip::Item> seventeen;
+        for (int i = 0; i < 17; ++i)
+            seventeen.push_back(Item("file" + std::to_string(i) + ".txt", "data"));
+        const std::wstring zip17 = testutil::Path(L"zip-seventeen.zip");
+        CHECK(testzip::Write(zip17, seventeen, error));
+        code.clear();
+        CHECK(!Extract(zip17, Five(), testutil::Path(L"zip-seventeen-out"), error, &code));
         CHECK(code == "E_ZIP_COUNT");
 
         const std::wstring zip4 = testutil::Path(L"zip-four.zip");
@@ -75,6 +84,24 @@ void RunZipTests() {
         code.clear();
         CHECK(!Extract(zip0, Five(), testutil::Path(L"zip-zero-out"), error, &code));
         CHECK(code == "E_ZIP_COUNT");
+    }
+    {
+        // Ten approved entries: the r8 payload set extracts completely.
+        const std::vector<std::string> ten = {
+            "vstring.bytes", "table_data.bytes", "static-text.r", "startup.r", "onest-font.r",
+            "font-a00.r", "font-b00.r", "settings-ui.r", "story-brief.r", "story-brief-builtin.r"};
+        std::vector<testzip::Item> items;
+        for (std::size_t i = 0; i < ten.size(); ++i)
+            items.push_back(Item(ten[i], std::string(64, static_cast<char>('a' + i)), i % 2 == 0));
+        const std::wstring zip = testutil::Path(L"zip-ten.zip");
+        std::string error;
+        CHECK(testzip::Write(zip, items, error));
+        const std::wstring dest = testutil::Path(L"zip-ten-out");
+        std::string code;
+        CHECK(Extract(zip, ten, dest, error, &code));
+        CHECK(code.empty());
+        for (std::size_t i = 0; i < ten.size(); ++i)
+            CHECK(testutil::Read(dest + L"\\" + blueward::Widen(ten[i])) == items[i].data);
     }
     {
         // T-081: traversal, absolute, drive, backslash, percent, dot, Unicode and control names.

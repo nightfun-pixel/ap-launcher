@@ -32,8 +32,11 @@ enum class RevisionSource { None, Builtin, Delta };
 
 // The highest local resource revision and where it came from. Builtin revisions are read from
 // StreamingAssets\.res\<pkg>\0release_<pkg>_<rev>.version; delta revisions from
-// .res\<pkg>\ManifestFiles\0release_<pkg>_<rev>.bytes. A malformed candidate makes the whole
-// result invalid rather than silently falling back to an older revision.
+// .res\<pkg>\ManifestFiles\0release_<pkg>_<rev>.bytes. A package may hold several delta manifests
+// (the game keeps the superseded one for a while); the highest valid revision wins. Each delta
+// candidate must agree with its file name, its `.hash` sibling (MD5 of the `.bytes`) and the
+// YooAsset header inside the `.bytes`. A malformed candidate makes the whole result invalid rather
+// than silently falling back to an older revision.
 struct RevisionInfo {
     std::wstring revision;
     RevisionSource source = RevisionSource::None;
