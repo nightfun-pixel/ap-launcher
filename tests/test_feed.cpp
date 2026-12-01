@@ -79,14 +79,16 @@ void RunFeedTests() {
         CHECK(check.patchManifest.patch.resourceRevision == "3273853");
         CHECK(check.patchManifest.patch.files.size() == 5);
         const std::vector<loopback::Request> requests = server.Requests();
-        CHECK(requests.size() == 2);
-        if (requests.size() == 2) {
+        CHECK(requests.size() == 3);
+        if (requests.size() == 3) {
             CHECK(requests[0].Path() == "/latest/download/manifest.json");
-            CHECK(requests[1].Path() == "/latest/download/manifest-3273853.json");
+            CHECK(requests[1].Path() == "/latest/download/manifest-3273853-v2.json");
+            CHECK(requests[2].Path() == "/latest/download/manifest-3273853.json");
         }
     }
     {
-        // A missing latest manifest still resolves through manifest-<localRevision>.json.
+        // A missing latest manifest still resolves through manifest-<localRevision>.json; the
+        // schema-2 document is asked for first and its 404 falls through.
         loopback::Server server([&](const loopback::Request& request) {
             loopback::Reply reply;
             if (request.Path() == "/latest/download/manifest-3273853.json") {
@@ -109,10 +111,11 @@ void RunFeedTests() {
         CHECK(check.patchManifest.patch.resourceRevision == "3273853");
         CHECK(check.patchManifest.patch.files.size() == 5);
         const std::vector<loopback::Request> requests = server.Requests();
-        CHECK(requests.size() == 2);
-        if (requests.size() == 2) {
+        CHECK(requests.size() == 3);
+        if (requests.size() == 3) {
             CHECK(requests[0].Path() == "/latest/download/manifest.json");
-            CHECK(requests[1].Path() == "/latest/download/manifest-3273853.json");
+            CHECK(requests[1].Path() == "/latest/download/manifest-3273853-v2.json");
+            CHECK(requests[2].Path() == "/latest/download/manifest-3273853.json");
         }
     }
     {
@@ -132,10 +135,65 @@ void RunFeedTests() {
         CHECK(check.status == blueward::FeedStatus::NoPatch);
         CHECK(!check.launcherKnown);
         CHECK(check.patchManifest.patch.files.empty());
-        CHECK(server.Count() == 2);
+        CHECK(server.Count() == 3);
         CHECK(!blueward::HasInstallState(testutil::Path(L"feed-state")));
         for (std::size_t i = 0; i < fixture.before.size(); ++i)
             CHECK(testutil::Read(testgame::TargetPath(fixture.gameDir, i)) == fixture.before[i]);
+    }
+    {
+        // A schema-2 delta document is taken when it exists, without touching the schema-1 sibling.
+        testgame::Synthetic deltaFixture;
+        error.clear();
+        CHECK_MSG(testgame::BuildDelta(testutil::Path(L"feed-delta"), L"3273853", deltaFixture, error), error);
+        const std::string deltaBody = testgame::SerializeManifest(deltaFixture.manifest);
+        loopback::Server server([&](const loopback::Request& request) {
+            loopback::Reply reply;
+            if (request.Path() == "/latest/download/manifest.json") reply.body = latestBody;
+            else if (request.Path() == "/latest/download/manifest-3273853-v2.json") reply.body = deltaBody;
+            else reply.status = 404;
+            return reply;
+        });
+        blueward::WinHttpClient http;
+        blueward::FeedCheck check;
+        error.clear();
+        const blueward::FeedStatus status =
+            blueward::FetchFeed(http, "3273853", check, error, server.Url("/latest/download/manifest.json"));
+        CHECK(status == blueward::FeedStatus::Available);
+        CHECK(check.patchManifest.schema == 2);
+        CHECK(check.patchManifest.patch.delta);
+        CHECK(check.patchManifest.patch.hasFallback);
+        CHECK(check.patchManifest.patch.files[0].hasDelta);
+        CHECK(check.patchManifest.patch.resourceRevision == "3273853");
+        CHECK(server.Count() == 2);
+        const std::vector<loopback::Request> requests = server.Requests();
+        if (requests.size() == 2) CHECK(requests[1].Path() == "/latest/download/manifest-3273853-v2.json");
+    }
+    {
+        // A malformed delta document is an error, not a silent downgrade to the schema-1 file.
+        testgame::Synthetic deltaFixture;
+        error.clear();
+        CHECK_MSG(testgame::BuildDelta(testutil::Path(L"feed-delta-bad"), L"3273853", deltaFixture, error), error);
+        std::string badBody = testgame::SerializeManifest(deltaFixture.manifest);
+        const std::size_t at = badBody.find("\"zstd-patch\"");
+        CHECK(at != std::string::npos);
+        if (at != std::string::npos) badBody.replace(at, 12, "\"xdelta-patch\"");
+        loopback::Server server([&](const loopback::Request& request) {
+            loopback::Reply reply;
+            if (request.Path() == "/latest/download/manifest.json") reply.body = latestBody;
+            else if (request.Path() == "/latest/download/manifest-3273853-v2.json") reply.body = badBody;
+            else reply.body = patchBody;
+            return reply;
+        });
+        blueward::WinHttpClient http;
+        blueward::FeedCheck check;
+        error.clear();
+        const blueward::FeedStatus status =
+            blueward::FetchFeed(http, "3273853", check, error, server.Url("/latest/download/manifest.json"));
+        CHECK(status == blueward::FeedStatus::Error);
+        CHECK(check.errorCode == "E_DELTA_CODEC");
+        CHECK(!error.empty());
+        CHECK(server.Count() == 2);
+        CHECK(check.patchManifest.patch.files.empty());
     }
     {
         // The fallback 404 is the no-patch state, not a network failure; the launcher update stays offered.

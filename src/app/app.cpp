@@ -331,10 +331,14 @@ void App::StartInstall() {
                     result->code = code;
                 } else {
                     std::wstring detail;
-                    const GateResult gate = CheckBefore(plan, stateDir_, detail, &code);
+                    bool managed = false;
+                    const GateResult gate = CheckBefore(plan, stateDir_, detail, &code, &managed);
                     if (gate != GateResult::Ok) {
                         result->code = "E_VERSION_BEFORE";
                         message = GateMessage(plan, detail);
+                    } else if (plan.deltaArchive && managed && !SelectFullPatch(plan, error)) {
+                        result->code = "E_MANIFEST_SCHEMA";
+                        message = L"Манифест не предлагает полный архив для обновления: " + Widen(error);
                     } else if (GameProcessesRunning(IsProcessRunning)) {
                         result->code = IsProcessRunning(kGameLauncherExe) ? "E_LAUNCHER_RUNNING" : "E_GAME_RUNNING";
                         message = msg::FromUtf8(IsProcessRunning(kGameLauncherExe) ? msg::kLauncherRunning : msg::kGameRunning);
@@ -349,7 +353,7 @@ void App::StartInstall() {
                         if (!zipReady) {
                             const std::wstring part = zip + L".part";
                             DownloadResult download = DownloadToPart(
-                                http, manifest.patch.url, part, plan.zipSize, plan.zipSha256,
+                                http, plan.archiveUrl, part, plan.zipSize, plan.zipSha256,
                                 [this](const char* progressPhase, std::uint64_t done, std::uint64_t total) {
                                     phase_ = std::strcmp(progressPhase, "verifying") == 0
                                                  ? static_cast<int>(InstallPhase::Verifying)

@@ -17,6 +17,8 @@ inline constexpr const char* kIdleNoGame = "Игра не найдена";
 inline constexpr const char* kIdleInstalled = "Перевод установлен";
 inline constexpr const char* kRevisionUnknown = "Ревизия ресурсов не определена — запустите игру и пройдите загрузку на первом экране.";
 inline constexpr const char* kNeedsGameUpdate = "Ревизия ресурсов не определена — пройдите загрузку на первом экране";
+inline constexpr const char* kDeltaNeedsFull =
+    "На диске установлен предыдущий перевод — для обновления нужен полный архив. Повторите проверку обновлений.";
 inline constexpr const char* kChecking = "Проверяем обновления…";
 inline constexpr const char* kPreflight = "Проверяем файлы игры…";
 inline constexpr const char* kDownloading = "Скачиваем патч…";

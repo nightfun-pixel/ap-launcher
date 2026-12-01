@@ -14,6 +14,7 @@ std::wstring g_tempRoot;
 void RunJsonTests();
 void RunSha256Tests();
 void RunManifestTests();
+void RunDeltaTests();
 void RunZipTests();
 void RunHttpTests();
 void RunDownloadTests();
@@ -46,6 +47,8 @@ int main() {
     std::printf("sha done\n");
     RunManifestTests();
     std::printf("manifest done\n");
+    RunDeltaTests();
+    std::printf("delta done\n");
     RunZipTests();
     std::printf("zip done\n");
     RunHttpTests();

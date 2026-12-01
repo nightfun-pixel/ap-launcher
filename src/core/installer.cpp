@@ -7,6 +7,7 @@
 #include <set>
 
 #include "core/backup.h"
+#include "core/delta.h"
 #include "core/errors.h"
 #include "core/fileio.h"
 #include "core/gamepath.h"
@@ -350,6 +351,31 @@ bool ReplaceWithNew(const std::wstring& target, const std::wstring& staged, cons
     return true;
 }
 
+// Applies the delta blob to `<target>.blueward-new`, verifies it, and swaps it in. The base is
+// re-hashed inside ApplyZstdPatch, so a target changed after Gate B stops here with E_DELTA_BASE.
+bool ReplaceWithPatched(const std::wstring& target, const std::wstring& deltaPath, const ResolvedFile& file,
+                        std::string& error, std::string& code) {
+    const std::wstring temp = target + L".blueward-new";
+    if (!ApplyZstdPatch(target, deltaPath, temp, file.beforeSha256, file.size, file.sha256, error, &code)) return false;
+    if (FileExists(target)) SetFileAttributesW(target.c_str(), FILE_ATTRIBUTE_NORMAL);
+    bool replaced = ReplaceFileW(target.c_str(), temp.c_str(), nullptr, REPLACEFILE_WRITE_THROUGH, nullptr, nullptr) != FALSE;
+    if (!replaced) replaced = MoveFileExW(temp.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != FALSE;
+    if (!replaced) {
+        code = "E_DELTA_APPLY";
+        error = "cannot replace the target (Windows " + std::to_string(GetLastError()) + ")";
+        RemoveFile(temp);
+        return false;
+    }
+    std::string hash;
+    if (!Sha256File(target, hash) || hash != file.sha256) {
+        code = "E_DELTA_OUTPUT";
+        error = "the replaced target does not match the manifest hash";
+        return false;
+    }
+    if (file.attributes != INVALID_FILE_ATTRIBUTES) SetFileAttributesW(target.c_str(), file.attributes);
+    return true;
+}
+
 bool BackupMatches(const std::wstring& path, std::uint64_t size, const std::string& sha256) {
     std::string hash;
     return FileExists(path) && FileSize(path) == size && Sha256File(path, hash) && hash == sha256;
@@ -484,6 +510,12 @@ bool BuildPlan(const Manifest& manifest, const std::wstring& gameDir, InstallPla
     plan.manifestSha256 = manifest.sha256;
     plan.zipSize = manifest.patch.size;
     plan.zipSha256 = manifest.patch.sha256;
+    plan.archiveUrl = manifest.patch.url;
+    plan.deltaArchive = manifest.patch.delta;
+    plan.hasFallback = manifest.patch.hasFallback;
+    plan.fallbackUrl = manifest.patch.fallback.url;
+    plan.fallbackSha256 = manifest.patch.fallback.sha256;
+    plan.fallbackSize = manifest.patch.fallback.size;
     plan.gameDir = gameDir;
     plan.resRoot = ResRoot(gameDir);
     const std::wstring rootA = gameDir + L"\\" + kDataDir + L"\\.res";
@@ -496,6 +528,9 @@ bool BuildPlan(const Manifest& manifest, const std::wstring& gameDir, InstallPla
         resolved.beforeSize = file.beforeSize;
         resolved.sha256 = file.sha256;
         resolved.size = file.size;
+        resolved.hasDelta = file.hasDelta;
+        resolved.deltaSha256 = file.delta.sha256;
+        resolved.deltaSize = file.delta.size;
         if (!SafeJoin(gameDir, file.target, resolved.exactPath)) {
             plan.errorCode = "E_MANIFEST_TARGET";
             error = "target escapes the game folder: " + file.target;
@@ -547,6 +582,21 @@ bool BuildPlan(const Manifest& manifest, const std::wstring& gameDir, InstallPla
         error = "the manifest does not list 5 to 16 payloads";
         return false;
     }
+    return true;
+}
+
+bool SelectFullPatch(InstallPlan& plan, std::string& error) {
+    error.clear();
+    if (!plan.deltaArchive) return true;
+    if (!plan.hasFallback) {
+        plan.errorCode = "E_MANIFEST_SCHEMA";
+        error = "the delta manifest has no full fallback archive";
+        return false;
+    }
+    plan.deltaArchive = false;
+    plan.archiveUrl = plan.fallbackUrl;
+    plan.zipSize = plan.fallbackSize;
+    plan.zipSha256 = plan.fallbackSha256;
     return true;
 }
 
@@ -648,15 +698,20 @@ bool UnpackAndVerify(const InstallPlan& plan, const std::wstring& zipPath, const
     }
     for (const ResolvedFile& file : plan.files) {
         const std::wstring path = stagingDir + L"\\" + Widen(file.source);
-        if (FileSize(path) != file.size) {
-            error = "payload size does not match the manifest: " + file.source;
-            if (code) *code = "E_PAYLOAD_SIZE";
+        const bool delta = plan.deltaArchive && file.hasDelta;
+        const std::uint64_t expectedSize = delta ? file.deltaSize : file.size;
+        const std::string& expectedHash = delta ? file.deltaSha256 : file.sha256;
+        if (FileSize(path) != expectedSize) {
+            error = std::string(delta ? "delta size does not match the manifest: " : "payload size does not match the manifest: ") +
+                    file.source;
+            if (code) *code = delta ? "E_DELTA_SIZE" : "E_PAYLOAD_SIZE";
             return false;
         }
         std::string hash;
-        if (!Sha256File(path, hash) || hash != file.sha256) {
-            error = "payload SHA-256 does not match the manifest: " + file.source;
-            if (code) *code = "E_PAYLOAD_HASH";
+        if (!Sha256File(path, hash) || hash != expectedHash) {
+            error = std::string(delta ? "delta SHA-256 does not match the manifest: " : "payload SHA-256 does not match the manifest: ") +
+                    file.source;
+            if (code) *code = delta ? "E_DELTA_HASH" : "E_PAYLOAD_HASH";
             return false;
         }
     }
@@ -715,8 +770,10 @@ bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const st
     };
 
     std::wstring detail;
-    const GateResult gate = CheckBefore(plan, stateRoot, detail, &report.code);
+    bool managed = false;
+    const GateResult gate = CheckBefore(plan, stateRoot, detail, &report.code, &managed);
     if (gate != GateResult::Ok) return fail("E_VERSION_BEFORE", GateText(Widen(plan.resourceRevision), detail));
+    if (plan.deltaArchive && managed) return fail("E_DELTA_BASE", msg::FromUtf8(msg::kDeltaNeedsFull));
     if (running()) {
         failsRunning(message, report.code);
         return false;
@@ -767,7 +824,8 @@ bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const st
     // The tree may have changed during download. Re-run the managed gate before any backup.
     {
         std::wstring changedDetail;
-        if (CheckBefore(plan, stateRoot, changedDetail, &report.code) != GateResult::Ok) {
+        bool changedManaged = false;
+        if (CheckBefore(plan, stateRoot, changedDetail, &report.code, &changedManaged) != GateResult::Ok) {
             DeleteTree(stagingDir);
             RemoveFile(zipPath);
             std::wstring changedName;
@@ -780,6 +838,11 @@ bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const st
                 }
             }
             return fail("E_VERSION_BEFORE", GateText(Widen(plan.resourceRevision), msg::GateDetailChanged(changedName)));
+        }
+        if (plan.deltaArchive && changedManaged) {
+            DeleteTree(stagingDir);
+            RemoveFile(zipPath);
+            return fail("E_DELTA_BASE", msg::FromUtf8(msg::kDeltaNeedsFull));
         }
     }
 
@@ -877,8 +940,13 @@ bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const st
             break;
         }
         std::string replaceError;
+        std::string replaceCode;
         const std::wstring staged = stagingDir + L"\\" + Widen(file.source);
-        if (!ReplaceWithNew(file.targetPath, staged, file.sha256, file.attributes, replaceError)) {
+        const bool replaced = plan.deltaArchive && file.hasDelta
+                                  ? ReplaceWithPatched(file.targetPath, staged, file, replaceError, replaceCode)
+                                  : ReplaceWithNew(file.targetPath, staged, file.sha256, file.attributes, replaceError);
+        if (!replaced) {
+            if (!replaceCode.empty()) failureCode = replaceCode;
             failure = L"Не удалось заменить " + BaseName(file.targetPath) + L": " + Widen(replaceError);
             break;
         }

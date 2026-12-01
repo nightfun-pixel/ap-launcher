@@ -21,6 +21,14 @@ std::string SiblingManifest(std::string_view latestUrl, std::string_view revisio
     return std::string(latestUrl.substr(0, latestUrl.size() - suffix.size())) + "/manifest-" + std::string(revision) + ".json";
 }
 
+std::string SiblingManifestV2(std::string_view latestUrl, std::string_view revision) {
+    if (!Digits(revision)) return {};
+    const std::string suffix = "/manifest.json";
+    if (latestUrl.size() <= suffix.size() || latestUrl.compare(latestUrl.size() - suffix.size(), suffix.size(), suffix) != 0)
+        return {};
+    return std::string(latestUrl.substr(0, latestUrl.size() - suffix.size())) + "/manifest-" + std::string(revision) + "-v2.json";
+}
+
 bool FetchJson(HttpClient& http, const std::string& url, std::string& body, int& status, std::string& error) {
     body.clear();
     status = 0;
@@ -105,46 +113,53 @@ FeedStatus FetchFeed(HttpClient& http, std::string_view localRevision, FeedCheck
         return out.status;
     }
 
+    const std::string v2Url = SiblingManifestV2(latestUrl, localRevision);
     const std::string fallbackUrl = SiblingManifest(latestUrl, localRevision);
-    if (fallbackUrl.empty()) {
+    if (v2Url.empty() || fallbackUrl.empty()) {
         out.errorCode = "E_MANIFEST_SCHEMA";
         error = "the latest manifest URL does not end in /manifest.json";
         out.status = FeedStatus::Error;
         return out.status;
     }
-    body.clear();
-    status = 0;
-    if (!FetchJson(http, fallbackUrl, body, status, error)) {
-        if (status == 404 || status == 410) {
-            error.clear();
-            out.status = FeedStatus::NoPatch;
+    // 0.1.10 asks for the delta document first; a missing file (404/410) is the normal fallback to
+    // the schema-1 sibling, and both missing means no patch. A malformed delta document is an
+    // error, not a silent downgrade: its archive identity was signed for this revision.
+    for (const std::string& url : {v2Url, fallbackUrl}) {
+        body.clear();
+        status = 0;
+        if (!FetchJson(http, url, body, status, error)) {
+            if (status == 404 || status == 410) {
+                error.clear();
+                continue;
+            }
+            out.errorCode = "E_NET";
+            out.status = FeedStatus::Error;
             return out.status;
         }
-        out.errorCode = "E_NET";
-        out.status = FeedStatus::Error;
-        return out.status;
-    }
 
-    Manifest patch;
-    if (!ParseManifest(body, patch, parseError, &out.errorCode)) {
-        error = "manifest rejected: " + parseError;
-        out.status = FeedStatus::Error;
+        Manifest patch;
+        if (!ParseManifest(body, patch, parseError, &out.errorCode)) {
+            error = "manifest rejected: " + parseError;
+            out.status = FeedStatus::Error;
+            return out.status;
+        }
+        if (!out.launcherKnown) {
+            out.launcherKnown = true;
+            out.launcher = patch.launcher;
+        } else if (CompareVersions(patch.launcher.version, out.launcher.version) > 0) {
+            out.launcher = patch.launcher;
+        }
+        if (patch.patch.resourceRevision != localRevision) {
+            out.errorCode = "E_MANIFEST_REVISION";
+            error = "the per-revision manifest names revision " + patch.patch.resourceRevision + ", not " + std::string(localRevision);
+            out.status = FeedStatus::Error;
+            return out.status;
+        }
+        out.patchManifest = std::move(patch);
+        out.status = FeedStatus::Available;
         return out.status;
     }
-    if (!out.launcherKnown) {
-        out.launcherKnown = true;
-        out.launcher = patch.launcher;
-    } else if (CompareVersions(patch.launcher.version, out.launcher.version) > 0) {
-        out.launcher = patch.launcher;
-    }
-    if (patch.patch.resourceRevision != localRevision) {
-        out.errorCode = "E_MANIFEST_REVISION";
-        error = "manifest-" + std::string(localRevision) + ".json names revision " + patch.patch.resourceRevision;
-        out.status = FeedStatus::Error;
-        return out.status;
-    }
-    out.patchManifest = std::move(patch);
-    out.status = FeedStatus::Available;
+    out.status = FeedStatus::NoPatch;
     return out.status;
 }
 

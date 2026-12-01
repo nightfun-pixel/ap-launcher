@@ -61,6 +61,23 @@ std::string ManifestWithPayloads(std::size_t count) {
     return ReplaceFirst(kValid, ",\"size\":5109385}\n    ]", ",\"size\":5109385}" + extra + "\n    ]");
 }
 
+// kValid as schema 2: delta mode, a fallback archive and a delta block on the first payload.
+std::string DeltaManifest() {
+    std::string text = ReplaceFirst(kValid, "\"schema\": 1,", "\"schema\": 2,");
+    text = ReplaceFirst(text, "\"resource_revision\": \"3273853\",", "\"resource_revision\": \"3273853\", \"mode\": \"delta\",");
+    text = ReplaceFirst(text, "releases/download/patch-3273853/patch-3273853.zip",
+                        "releases/download/patch-3273853/patch-3273853-delta.zip");
+    text = ReplaceFirst(
+        text, "\"size\": 241479593,",
+        "\"size\": 241479593, \"fallback\": {\"url\": "
+        "\"https://github.com/nightfun-pixel/ap-launcher/releases/download/patch-3273853/patch-3273853.zip\", "
+        "\"sha256\": \"2222222222222222222222222222222222222222222222222222222222222222\", \"size\": 372800000},");
+    text = ReplaceFirst(text, ",\"size\":143827740}",
+                        ",\"size\":143827740,\"delta\":{\"codec\":\"zstd-patch\",\"frame\":1,"
+                        "\"sha256\":\"9999999999999999999999999999999999999999999999999999999999999999\",\"size\":35700000}}");
+    return text;
+}
+
 }  // namespace
 
 void RunManifestTests() {
@@ -370,5 +387,112 @@ void RunManifestTests() {
         CHECK(blueward::ResolveUrl("https://github.com/a/b/manifest.json", "patch.zip") == "https://github.com/a/b/patch.zip");
         CHECK(blueward::ResolveUrl("https://github.com/a/b/manifest.json", "/x/patch.zip") == "https://github.com/x/patch.zip");
         CHECK(blueward::ResolveUrl("https://github.com/a/b/manifest.json", "https://github.com/c/d.zip") == "https://github.com/c/d.zip");
+    }
+    {
+        // Schema 2: delta mode, a fallback archive, and an optional per-file delta block.
+        const std::string text = DeltaManifest();
+        CHECK(!text.empty());
+        blueward::Manifest manifest;
+        std::string error;
+        std::string code;
+        CHECK_MSG(blueward::ParseManifest(text, manifest, error, &code), error);
+        CHECK(code.empty());
+        CHECK(manifest.schema == 2);
+        CHECK(manifest.patch.delta);
+        CHECK(manifest.patch.hasFallback);
+        CHECK(manifest.patch.fallback.url ==
+              "https://github.com/nightfun-pixel/ap-launcher/releases/download/patch-3273853/patch-3273853.zip");
+        CHECK(manifest.patch.fallback.size == 372800000);
+        CHECK(manifest.patch.url ==
+              "https://github.com/nightfun-pixel/ap-launcher/releases/download/patch-3273853/patch-3273853-delta.zip");
+        CHECK(manifest.patch.files.size() == 5);
+        if (manifest.patch.files.size() == 5) {
+            CHECK(manifest.patch.files[0].hasDelta);
+            CHECK(manifest.patch.files[0].delta.codec == "zstd-patch");
+            CHECK(manifest.patch.files[0].delta.frame == 1);
+            CHECK(manifest.patch.files[0].delta.size == 35700000);
+            CHECK(!manifest.patch.files[1].hasDelta);
+            CHECK(manifest.patch.files[1].delta.size == 0);
+        }
+
+        // Unknown codec or frame version is a typed refusal, not a full install.
+        code.clear();
+        CHECK(!Parses(ReplaceFirst(text, "\"codec\":\"zstd-patch\"", "\"codec\":\"xdelta\""), &code));
+        CHECK_MSG(code == "E_DELTA_CODEC", code);
+        code.clear();
+        CHECK(!Parses(ReplaceFirst(text, "\"frame\":1", "\"frame\":2"), &code));
+        CHECK(code == "E_DELTA_CODEC");
+        code.clear();
+        CHECK(!Parses(ReplaceFirst(text, "\"codec\":\"zstd-patch\"", "\"codec\":1"), &code));
+        CHECK(code == "E_DELTA_CODEC");
+
+        // A delta blob must have a positive, bounded size.
+        code.clear();
+        CHECK(!Parses(ReplaceFirst(text, "\"size\":35700000", "\"size\":0"), &code));
+        CHECK_MSG(code == "E_DELTA_SIZE", code);
+        code.clear();
+        CHECK(!Parses(ReplaceFirst(text, "\"size\":35700000", "\"size\":1073741825"), &code));
+        CHECK(code == "E_DELTA_SIZE");
+        code.clear();
+        CHECK(!Parses(ReplaceFirst(text, "\"sha256\":\"9999999999999999999999999999999999999999999999999999999999999999\"",
+                                   "\"sha256\":\"9999\""),
+                      &code));
+        CHECK(code == "E_MANIFEST_SCHEMA");
+
+        // The fallback block and the mode are mandatory in schema 2.
+        code.clear();
+        CHECK(!Parses(ReplaceFirst(text, "\"fallback\":", "\"fallback_x\":"), &code));
+        CHECK(code == "E_MANIFEST_SCHEMA");
+        code.clear();
+        CHECK(!Parses(ReplaceFirst(text, "\"mode\": \"delta\"", "\"mode\": \"full\""), &code));
+        CHECK(code == "E_MANIFEST_SCHEMA");
+        code.clear();
+        CHECK(!Parses(ReplaceFirst(
+                          text,
+                          "\"https://github.com/nightfun-pixel/ap-launcher/releases/download/patch-3273853/patch-3273853.zip\", "
+                          "\"sha256\"",
+                          "\"https://github.com/nightfun-pixel/ap-launcher/releases/download/patch-3273853/patch-3273854.zip\", "
+                          "\"sha256\""),
+                      &code));
+        CHECK(code == "E_NET_URL");
+
+        // Schema 1 never gains the delta key: the same file entry in a schema-1 document is refused.
+        code.clear();
+        std::string plain = DeltaManifest();
+        plain = ReplaceFirst(plain, "\"schema\": 2,", "\"schema\": 1,");
+        plain = ReplaceFirst(plain, "\"mode\": \"delta\",", "");
+        plain = ReplaceFirst(plain, "\"fallback\": {\"url\": "
+                                    "\"https://github.com/nightfun-pixel/ap-launcher/releases/download/patch-3273853/patch-3273853.zip\", "
+                                    "\"sha256\": \"2222222222222222222222222222222222222222222222222222222222222222\", \"size\": 372800000},",
+                                    "");
+        plain = ReplaceFirst(plain, "releases/download/patch-3273853/patch-3273853-delta.zip",
+                             "releases/download/patch-3273853/patch-3273853.zip");
+        CHECK(!Parses(plain, &code));
+        CHECK(code == "E_MANIFEST_SCHEMA");
+        // Without the delta block the transformed document is a valid schema-1 manifest again.
+        code.clear();
+        CHECK(Parses(ReplaceFirst(plain, ",\"delta\":{\"codec\":\"zstd-patch\",\"frame\":1,"
+                                         "\"sha256\":\"9999999999999999999999999999999999999999999999999999999999999999\",\"size\":35700000}",
+                                  ""),
+                     &code));
+    }
+    {
+        // The v2 feed URL is canonical and derived only from the canonical latest URL.
+        const std::string v2 = blueward::ManifestUrlV2ForRevision("3273853");
+        CHECK(v2 == "https://github.com/nightfun-pixel/ap-launcher/releases/latest/download/manifest-3273853-v2.json");
+        std::string why;
+        CHECK(blueward::IsAllowedDownloadUrl(v2, why));
+        CHECK(!blueward::IsAllowedDownloadUrl(v2 + "?x=1", why));
+        CHECK(!blueward::IsAllowedDownloadUrl(blueward::ManifestUrlV2ForRevision("abc"), why));
+        CHECK(blueward::IsCanonicalManifestUrlV2ForRevision(v2, "3273853"));
+        CHECK(!blueward::IsCanonicalManifestUrlV2ForRevision(blueward::ManifestUrlForRevision("3273853"), "3273853"));
+        const std::string delta =
+            "https://github.com/nightfun-pixel/ap-launcher/releases/download/patch-3273853/patch-3273853-delta.zip";
+        CHECK(blueward::IsCanonicalDeltaUrl(delta, "3273853"));
+        CHECK(blueward::IsAllowedDownloadUrl(delta, why));
+        CHECK(!blueward::IsAllowedDownloadUrl(
+            "https://github.com/nightfun-pixel/ap-launcher/releases/download/patch-3273853/patch-3273853-delta.zip.exe", why));
+        CHECK(!blueward::IsCanonicalDeltaUrl(delta, "3273854"));
+        CHECK(!blueward::IsCanonicalDeltaUrl(delta, "abc"));
     }
 }

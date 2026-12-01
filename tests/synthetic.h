@@ -73,7 +73,8 @@ inline std::string AfterBody(std::size_t index) {
 struct Synthetic {
     std::wstring root;
     std::wstring gameDir;
-    std::wstring zipPath;
+    std::wstring zipPath;      // the archive an install uses (delta for BuildDelta)
+    std::wstring fullZipPath;  // the schema-2 fallback archive, when BuildDelta built one
     blueward::Manifest manifest;
     std::vector<std::string> before;
     std::vector<std::string> after;
@@ -81,6 +82,25 @@ struct Synthetic {
 
     const std::wstring& TargetPath(std::size_t index) const { return targetPaths[index]; }
 };
+
+// A valid zstd frame with one raw last block. It does not reference a dictionary, so it can be
+// built without a compressor; the dictionary path is covered by tests/fixtures/delta-patch.zst.
+// Single segment, 2-byte Frame_Content_Size (stored as size - 256), one last raw block.
+inline std::string RawZstdFrame(const std::string& data) {
+    const std::size_t size = data.size();
+    if (size < 256 || size > 65791) return {};
+    std::string frame("\x28\xB5\x2F\xFD", 4);
+    frame.push_back(static_cast<char>(0x60));
+    const std::uint16_t fcs = static_cast<std::uint16_t>(size - 256);
+    frame.push_back(static_cast<char>(fcs & 0xFF));
+    frame.push_back(static_cast<char>((fcs >> 8) & 0xFF));
+    const std::uint32_t block = (static_cast<std::uint32_t>(size) << 3) | 1u;
+    frame.push_back(static_cast<char>(block & 0xFF));
+    frame.push_back(static_cast<char>((block >> 8) & 0xFF));
+    frame.push_back(static_cast<char>((block >> 16) & 0xFF));
+    frame += data;
+    return frame;
+}
 
 inline std::string SerializeManifest(const blueward::Manifest& manifest) {
     blueward::Json files = blueward::Json::Array();
@@ -92,15 +112,31 @@ inline std::string SerializeManifest(const blueward::Manifest& manifest) {
         entry.Set("before_size", blueward::Json::Int(static_cast<std::int64_t>(file.beforeSize)));
         entry.Set("sha256", blueward::Json::String(file.sha256));
         entry.Set("size", blueward::Json::Int(static_cast<std::int64_t>(file.size)));
+        if (file.hasDelta) {
+            blueward::Json delta = blueward::Json::Object();
+            delta.Set("codec", blueward::Json::String(file.delta.codec));
+            delta.Set("frame", blueward::Json::Int(file.delta.frame));
+            delta.Set("sha256", blueward::Json::String(file.delta.sha256));
+            delta.Set("size", blueward::Json::Int(static_cast<std::int64_t>(file.delta.size)));
+            entry.Set("delta", std::move(delta));
+        }
         files.Push(std::move(entry));
     }
     blueward::Json patch = blueward::Json::Object();
     patch.Set("version", blueward::Json::String(manifest.patch.version));
     patch.Set("game_version", blueward::Json::String(manifest.patch.gameVersion));
     patch.Set("resource_revision", blueward::Json::String(manifest.patch.resourceRevision));
+    if (manifest.schema == 2) patch.Set("mode", blueward::Json::String("delta"));
     patch.Set("url", blueward::Json::String(manifest.patch.url));
     patch.Set("sha256", blueward::Json::String(manifest.patch.sha256));
     patch.Set("size", blueward::Json::Int(static_cast<std::int64_t>(manifest.patch.size)));
+    if (manifest.schema == 2) {
+        blueward::Json fallback = blueward::Json::Object();
+        fallback.Set("url", blueward::Json::String(manifest.patch.fallback.url));
+        fallback.Set("sha256", blueward::Json::String(manifest.patch.fallback.sha256));
+        fallback.Set("size", blueward::Json::Int(static_cast<std::int64_t>(manifest.patch.fallback.size)));
+        patch.Set("fallback", std::move(fallback));
+    }
     patch.Set("files", std::move(files));
     blueward::Json launcher = blueward::Json::Object();
     launcher.Set("version", blueward::Json::String(manifest.launcher.version));
@@ -108,7 +144,7 @@ inline std::string SerializeManifest(const blueward::Manifest& manifest) {
     launcher.Set("sha256", blueward::Json::String(manifest.launcher.sha256));
     launcher.Set("size", blueward::Json::Int(static_cast<std::int64_t>(manifest.launcher.size)));
     blueward::Json document = blueward::Json::Object();
-    document.Set("schema", blueward::Json::Int(1));
+    document.Set("schema", blueward::Json::Int(manifest.schema));
     document.Set("launcher", std::move(launcher));
     document.Set("patch", std::move(patch));
     return blueward::DumpJson(document);
@@ -218,6 +254,63 @@ inline bool Build(const std::wstring& root, const std::wstring& revision, Synthe
     out.manifest.patch.size = blueward::FileSize(out.zipPath);
     blueward::Sha256File(out.zipPath, out.manifest.patch.sha256);
 
+    blueward::Manifest parsed;
+    std::string parseError;
+    if (!blueward::ParseManifest(manifestText, parsed, parseError)) {
+        error = parseError;
+        return false;
+    }
+    out.manifest = parsed;
+    return true;
+}
+
+// Rebuilds the fixture as a schema-2 delta release: every ZIP entry becomes a zstd frame built
+// against that file's original bytes, and the full archive from Build() stays as patch.fallback.
+inline bool BuildDelta(const std::wstring& root, const std::wstring& revision, Synthetic& out, std::string& error,
+                       std::size_t payloadCount = 5) {
+    if (!Build(root, revision, out, error, payloadCount)) return false;
+    out.fullZipPath = out.zipPath;
+    out.zipPath = root + L"\\patch-delta.zip";
+    std::vector<testzip::Item> items;
+    for (std::size_t i = 0; i < out.manifest.patch.files.size(); ++i) {
+        blueward::PatchFile& file = out.manifest.patch.files[i];
+        const std::string frame = RawZstdFrame(out.after[i]);
+        if (frame.empty()) {
+            error = "the delta frame is outside the raw-block range";
+            return false;
+        }
+        std::string hash;
+        blueward::Sha256String(frame, hash);
+        file.hasDelta = true;
+        file.delta.codec = "zstd-patch";
+        file.delta.frame = 1;
+        file.delta.sha256 = hash;
+        file.delta.size = frame.size();
+        testzip::Item item;
+        item.name = file.source;
+        item.data = frame;
+        item.deflate = i % 2 == 1;
+        items.push_back(std::move(item));
+    }
+    if (!testzip::Write(out.zipPath, items, error)) return false;
+    const std::string rev = blueward::Narrow(revision);
+    const std::string baseUrl = "https://github.com/nightfun-pixel/ap-launcher/releases/download/patch-" + rev + "/patch-" + rev;
+    out.manifest.schema = 2;
+    out.manifest.patch.delta = true;
+    out.manifest.patch.url = baseUrl + "-delta.zip";
+    out.manifest.patch.size = blueward::FileSize(out.zipPath);
+    blueward::Sha256File(out.zipPath, out.manifest.patch.sha256);
+    out.manifest.patch.hasFallback = true;
+    out.manifest.patch.fallback.url = baseUrl + ".zip";
+    out.manifest.patch.fallback.size = blueward::FileSize(out.fullZipPath);
+    blueward::Sha256File(out.fullZipPath, out.manifest.patch.fallback.sha256);
+
+    const std::string manifestText = SerializeManifest(out.manifest);
+    std::string writeError;
+    if (!blueward::WriteFileAtomic(root + L"\\manifest.json", manifestText, writeError)) {
+        error = writeError;
+        return false;
+    }
     blueward::Manifest parsed;
     std::string parseError;
     if (!blueward::ParseManifest(manifestText, parsed, parseError)) {

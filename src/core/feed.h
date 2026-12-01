@@ -1,8 +1,9 @@
 #pragma once
 // The revision-aware update feed. The latest manifest always carries the launcher block; when its
-// patch names another revision, the launcher asks for manifest-<localRevision>.json beside it.
-// A missing latest or per-revision manifest (404/410) is a normal no-patch state, not a network
-// failure; transport, TLS and 5xx errors remain E_NET.
+// patch names another revision, the launcher asks for manifest-<localRevision>-v2.json (schema 2,
+// delta) and then for manifest-<localRevision>.json (schema 1). A missing latest or per-revision
+// manifest (404/410) is a normal no-patch state, not a network failure; transport, TLS and 5xx
+// errors remain E_NET.
 
 #include <string>
 #include <string_view>

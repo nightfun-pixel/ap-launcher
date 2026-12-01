@@ -37,6 +37,18 @@ struct Fixture {
         return blueward::BuildPlan(patch.manifest, patch.gameDir, plan, error);
     }
 
+    // A schema-2 delta release over the same synthetic tree; the full archive stays as fallback.
+    bool BuildDelta(const std::wstring& name, const std::wstring& revision = L"3273853", std::size_t payloadCount = 5) {
+        root = testutil::Path(name);
+        if (!testgame::BuildDelta(root, revision, patch, error, payloadCount)) return false;
+        state = root + L"\\state";
+        backups = root + L"\\backups";
+        staging = root + L"\\staging";
+        blueward::MakeDirs(state);
+        blueward::MakeDirs(backups);
+        return blueward::BuildPlan(patch.manifest, patch.gameDir, plan, error);
+    }
+
     const std::string& Target(std::size_t index) const { return patch.manifest.patch.files[index].target; }
     std::wstring Sibling(std::size_t index) const { return patch.TargetPath(index) + L".apbak"; }
 
@@ -522,5 +534,137 @@ void RunInstallerTests() {
         CHECK(code == "E_STATE_READ");
         CHECK(blueward::HasInstallState(fixture.state));
         for (std::size_t i = 0; i < 5; ++i) CHECK(testutil::Read(fixture.patch.TargetPath(i)) == fixture.patch.after[i]);
+    }
+    {
+        // Delta install: each archive entry is a zstd frame against the file already on disk, and
+        // the result is verified by size and SHA-256 before the swap. Restore is unchanged.
+        Fixture fixture;
+        CHECK_MSG(fixture.BuildDelta(L"install-delta"), fixture.error);
+        CHECK(fixture.plan.deltaArchive);
+        CHECK(fixture.plan.hasFallback);
+        CHECK(fixture.plan.files.size() == 5);
+        CHECK(fixture.plan.files[0].hasDelta);
+        CHECK(fixture.plan.archiveUrl.find("-delta.zip") != std::string::npos);
+        CHECK(fixture.plan.archiveUrl != fixture.patch.manifest.patch.fallback.url);
+        std::wstring message;
+        std::string code;
+        bool managed = false;
+        CHECK(blueward::CheckBefore(fixture.plan, fixture.state, message, &code, &managed) == blueward::GateResult::Ok);
+        CHECK(!managed);
+
+        blueward::InstallReport report;
+        CHECK_MSG(blueward::ApplyInstall(fixture.plan, fixture.patch.zipPath, fixture.staging, fixture.state, fixture.backups,
+                                         Options(), report, message),
+                  blueward::Narrow(message));
+        CHECK(report.code.empty());
+        CHECK(report.installed == 5);
+        for (std::size_t i = 0; i < 5; ++i) {
+            CHECK(testutil::Read(fixture.patch.TargetPath(i)) == fixture.patch.after[i]);
+            CHECK(testutil::Read(fixture.Slot(i)) == fixture.patch.before[i]);
+            CHECK(!testutil::Exists(fixture.Sibling(i)));
+        }
+        CHECK(blueward::CheckAfter(fixture.plan));
+
+        message.clear();
+        code.clear();
+        CHECK_MSG(blueward::RestoreInstall(fixture.patch.gameDir, fixture.state, fixture.backups, [] { return false; }, message, &code),
+                  blueward::Narrow(message));
+        for (std::size_t i = 0; i < 5; ++i) CHECK(testutil::Read(fixture.patch.TargetPath(i)) == fixture.patch.before[i]);
+    }
+    {
+        // A delta entry whose size or hash disagrees with the manifest is refused during unpack.
+        Fixture fixture;
+        CHECK_MSG(fixture.BuildDelta(L"install-delta-unpack"), fixture.error);
+        blueward::InstallPlan broken = fixture.plan;
+        broken.files[0].deltaSha256 = std::string(64, '0');
+        std::string error;
+        std::string code;
+        CHECK(!blueward::UnpackAndVerify(broken, fixture.patch.zipPath, fixture.staging, error, &code));
+        CHECK_MSG(code == "E_DELTA_HASH", code);
+        broken = fixture.plan;
+        broken.files[1].deltaSize += 1;
+        error.clear();
+        code.clear();
+        CHECK(!blueward::UnpackAndVerify(broken, fixture.patch.zipPath, fixture.staging, error, &code));
+        CHECK_MSG(code == "E_DELTA_SIZE", code);
+        for (std::size_t i = 0; i < 5; ++i) CHECK(testutil::Read(fixture.patch.TargetPath(i)) == fixture.patch.before[i]);
+    }
+    {
+        // A mid-install failure rolls a delta install back exactly like a full one.
+        Fixture fixture;
+        CHECK_MSG(fixture.BuildDelta(L"install-delta-rollback"), fixture.error);
+        blueward::InstallOptions options = Options();
+        options.failCommit = [](int index) { return index == 2; };
+        blueward::InstallReport report;
+        std::wstring message;
+        CHECK(!blueward::ApplyInstall(fixture.plan, fixture.patch.zipPath, fixture.staging, fixture.state, fixture.backups, options,
+                                      report, message));
+        CHECK(!message.empty());
+        for (std::size_t i = 0; i < 5; ++i) {
+            CHECK(testutil::Read(fixture.patch.TargetPath(i)) == fixture.patch.before[i]);
+            CHECK(!testutil::Exists(fixture.Sibling(i)));
+            CHECK(!testutil::Exists(fixture.Slot(i)));
+        }
+        CHECK(!blueward::HasInstallState(fixture.state));
+        CHECK(IndexEntries(fixture.state) == 0);
+    }
+    {
+        // A managed install holds the previous translation's output, which is not the delta base:
+        // the plan switches to patch.fallback, and the delta path itself refuses with E_DELTA_BASE.
+        Fixture fixture;
+        CHECK_MSG(fixture.BuildDelta(L"install-delta-managed"), fixture.error);
+        CHECK(fixture.Install());
+
+        blueward::InstallPlan plan;
+        CHECK(blueward::BuildPlan(fixture.patch.manifest, fixture.patch.gameDir, plan, fixture.error));
+        for (blueward::ResolvedFile& file : plan.files) file.sha256 = std::string(64, 'f');
+        std::wstring detail;
+        std::string code;
+        bool managed = false;
+        CHECK(blueward::CheckBefore(plan, fixture.state, detail, &code, &managed) == blueward::GateResult::Ok);
+        CHECK(managed);
+        blueward::InstallReport report;
+        std::wstring message;
+        CHECK(!blueward::ApplyInstall(plan, fixture.patch.zipPath, fixture.staging, fixture.state, fixture.backups, Options(), report,
+                                      message));
+        CHECK_MSG(report.code == "E_DELTA_BASE", report.code);
+        CHECK(message == blueward::msg::FromUtf8(blueward::msg::kDeltaNeedsFull));
+        for (std::size_t i = 0; i < 5; ++i) CHECK(testutil::Read(fixture.patch.TargetPath(i)) == fixture.patch.after[i]);
+
+        std::string selectError;
+        CHECK(blueward::SelectFullPatch(plan, selectError));
+        CHECK(!plan.deltaArchive);
+        CHECK(plan.archiveUrl == fixture.patch.manifest.patch.fallback.url);
+        CHECK(plan.zipSha256 == fixture.patch.manifest.patch.fallback.sha256);
+        CHECK(plan.zipSize == fixture.patch.manifest.patch.fallback.size);
+        selectError.clear();
+        CHECK(blueward::SelectFullPatch(plan, selectError));  // already full: a no-op
+        CHECK(plan.zipSha256 == fixture.patch.manifest.patch.fallback.sha256);
+    }
+    {
+        // The fallback archive installs the same patch whole, even though the entries carry delta
+        // metadata. This is the path a managed re-install takes.
+        Fixture fixture;
+        CHECK_MSG(fixture.BuildDelta(L"install-delta-fallback"), fixture.error);
+        std::string selectError;
+        CHECK(blueward::SelectFullPatch(fixture.plan, selectError));
+        CHECK(fixture.plan.archiveUrl == fixture.patch.manifest.patch.fallback.url);
+        CHECK(fixture.plan.zipSize == fixture.patch.manifest.patch.fallback.size);
+        CHECK(fixture.plan.zipSha256 == fixture.patch.manifest.patch.fallback.sha256);
+        blueward::InstallReport report;
+        std::wstring message;
+        CHECK_MSG(blueward::ApplyInstall(fixture.plan, fixture.patch.fullZipPath, fixture.staging, fixture.state, fixture.backups,
+                                         Options(), report, message),
+                  blueward::Narrow(message));
+        for (std::size_t i = 0; i < 5; ++i) CHECK(testutil::Read(fixture.patch.TargetPath(i)) == fixture.patch.after[i]);
+    }
+    {
+        // Without a fallback a schema-2 plan cannot be switched; the caller gets a typed failure.
+        blueward::InstallPlan plan;
+        plan.deltaArchive = true;
+        std::string error;
+        CHECK(!blueward::SelectFullPatch(plan, error));
+        CHECK(plan.errorCode == "E_MANIFEST_SCHEMA");
+        CHECK(!error.empty());
     }
 }

@@ -2,7 +2,7 @@
 
 # Test gaps
 
-The test matrix uses T-001…T-139 case numbers. The CTest suite (`build\blueward_tests.exe`, 1423 checks) automates the mechanical part. This page lists what it does not automate, so a green run is not read as full coverage.
+The test matrix uses T-001…T-139 case numbers; the delta path adds D-01…D-03. The CTest suite (`build\blueward_tests.exe`, 1627 checks) automates the mechanical part. This page lists what it does not automate, so a green run is not read as full coverage.
 
 ## Covered headlessly
 
@@ -14,6 +14,9 @@ The test matrix uses T-001…T-139 case numbers. The CTest suite (`build\bluewar
 | Game discovery, path rejection, version detection, builtin/delta revision selection | T-024, T-025, T-026, T-027, T-029, T-030 |
 | Latest/fallback manifest selection, 404 no-patch state, independent launcher update | T-017 (feed), T-032 (model) |
 | Manifest schema, limits, targets, hashes, canonical URLs | T-035, T-036, T-037, T-038, T-039, T-040, T-041 |
+| Delta manifest schema 2, unknown codec/frame, delta size bounds, v2-first feed order | D-01 (manifest and feed) |
+| zstd round trip, base/hash/size failures, truncated and padded frames, 256 MiB window limit | D-01 (fixtures) |
+| Delta install, rollback, unpack identity, fallback archive and managed switch | D-02 (synthetic) |
 | HTTP loopback, URL allowlist, redirect refusal, truncated body | T-043 (partial), T-045 (partial), T-046 (partial), T-052 (UA and encoding only) |
 | Resumable download, 206/200/416, hash deletion | T-055, T-056 |
 | Gate A, Gate B and exact gate text, managed reinstall | T-065, T-066, T-067, T-068, T-070, T-071, T-072, T-073 (partial) |
@@ -53,6 +56,9 @@ The test matrix uses T-001…T-139 case numbers. The CTest suite (`build\bluewar
 | T-124 | Self-update while busy or with a lower version | The busy guard and version comparison are implemented; the UI path is manual. |
 | T-126, T-127, T-128, T-129, T-130 | Shell/process instrumentation, handle audit, reparse fixtures, path fuzzing | Code review and instrumentation, not CTest. |
 | T-132, T-133, T-134, T-135, T-136, T-137, T-138, T-139 | Size/line count, startup/CPU/RAM, OS matrix, locale, CI, real-game acceptance, manifest cache | Manual, CI or the real game. |
+| D-01 | The real multi-megabyte delta archive (71 MB measured) applied to the live 3273853 tree | Only a committed 100-byte zstd frame against a 33 KB base is automated; a live run needs the game closed, an owner-approved backup and the published delta release. |
+| D-02 | Managed re-install switching to `patch.fallback` on a real previous output | The switch is tested against a synthetic `install.json` and full archive; the real 0.1.9 → 0.1.10 state is one data point, not a matrix. |
+| D-03 | Peak memory and disk during a 134 MB base patch | The 256 MiB window and 512 MiB base cap are code limits; no runtime measurement or low-memory machine run. |
 | L-01…L-06 | Official-launcher patch on a live install: translate, restart, restore, launcher running, launcher updated by Yostar, non-writable folder | The asar writer, pack application, adoption, restore and refusal paths are covered by `tests/test_launcher_patch.cpp` on synthetic archives, and the real 1.8.1 archive was patched and restored byte-identically in a temporary copy. A live install needs the launcher closed, and the official launcher runs as `requireAdministrator`. |
 
 ## Official launcher checks
@@ -75,6 +81,7 @@ The repository and its releases are public; anonymous requests for `manifest.jso
 ## Real-client gaps
 
 - The local game has builtin `3075915` plus delta `3273853`; detection reports `3273853`. `manifest-3273853.json` and `patch-3273853` are published; the in-game install and restore are not yet accepted.
+- No schema-2 document or delta archive is published yet. The delta path has only run against the committed zstd fixture and synthetic trees; the measured 71 MB delta set has not been downloaded by the launcher.
 - The real 233,942,380-byte archive, GitHub redirect chain and Range support (T-048, T-055, T-076) have not been exercised; only loopback equivalents have.
 - The five targets have not been accepted by the running game, and ACE/repair behaviour is unknown. Do not run the acceptance test while logged into the game.
 

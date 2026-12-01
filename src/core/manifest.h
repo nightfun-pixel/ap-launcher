@@ -29,11 +29,30 @@ struct LauncherInfo {
     std::uint64_t size = 0;
 };
 
+// A zstd frame built with `zstd --patch-from=<base>`: the base is supplied at apply time, so the
+// archive carries only this blob. `frame` is the patch format version, not a frame count.
+struct PatchDelta {
+    std::string codec;  // "zstd-patch"
+    int frame = 0;      // 1
+    std::string sha256;
+    std::uint64_t size = 0;
+};
+
 struct PatchFile {
     std::string source;  // root-level name inside the zip
     std::string target;  // forward-slash path relative to the game root
     std::string beforeSha256;
     std::uint64_t beforeSize = 0;
+    std::string sha256;
+    std::uint64_t size = 0;
+    bool hasDelta = false;
+    PatchDelta delta;
+};
+
+// The full archive a schema-2 manifest offers when the base on disk is not the one the deltas were
+// built against (a managed re-install holds the previous translation's output there).
+struct PatchFallback {
+    std::string url;
     std::string sha256;
     std::uint64_t size = 0;
 };
@@ -45,6 +64,9 @@ struct PatchInfo {
     std::string url;
     std::string sha256;
     std::uint64_t size = 0;
+    bool delta = false;  // schema 2, mode "delta"
+    bool hasFallback = false;
+    PatchFallback fallback;
     std::vector<PatchFile> files;
 };
 
@@ -63,7 +85,9 @@ bool IsPayloadSourceName(std::string_view name);
 
 // Schema 1, 5 to 16 payloads, safe targets under AzurPromiliaJP_Data/, canonical URLs,
 // strict sizes, lower-case hashes, no duplicate keys, depth at most 32, valid UTF-8.
-// On failure `code` (when given) receives the stable E_MANIFEST_* / E_NET_* code.
+// Schema 2 is the delta document (`mode: "delta"`, `patch.fallback`, optional per-file `delta`);
+// every schema-1 key and rule stays exactly as before, so a schema-1 document never gains a key.
+// On failure `code` (when given) receives the stable E_MANIFEST_* / E_NET_* / E_DELTA_* code.
 bool ParseManifest(std::string_view json, Manifest& out, std::string& error, std::string* code = nullptr);
 
 // A target must be relative, forward-slash, under AzurPromiliaJP_Data/, at most 240 characters,
@@ -83,11 +107,16 @@ std::string UrlHost(std::string_view url);
 bool IsCanonicalLauncherUrl(std::string_view url);
 bool IsCanonicalManifestUrl(std::string_view url);
 bool IsCanonicalPatchUrl(std::string_view url, std::string_view revision);
+// The delta archive lives beside the full one: releases/download/patch-<rev>/patch-<rev>-delta.zip.
+bool IsCanonicalDeltaUrl(std::string_view url, std::string_view revision);
 
 std::string ResolveUrl(std::string_view base, std::string_view relative);
 // The per-revision feed beside the latest manifest: .../releases/latest/download/manifest-<rev>.json.
 std::string ManifestUrlForRevision(std::string_view revision);
 bool IsCanonicalManifestUrlForRevision(std::string_view url, std::string_view revision);
+// The delta document 0.1.10 asks for first: .../manifest-<rev>-v2.json.
+std::string ManifestUrlV2ForRevision(std::string_view revision);
+bool IsCanonicalManifestUrlV2ForRevision(std::string_view url, std::string_view revision);
 int CompareVersions(std::string_view a, std::string_view b);  // 1.0.10 > 1.0.9
 
 // True when the value is numeric x.y.z (each part digits, no leading zero unless "0").

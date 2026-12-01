@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Blueward VERSION 0.1.9 LANGUAGES C CXX)
+project(Blueward VERSION 0.1.10 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -92,6 +92,7 @@ add_library(blueward_core STATIC
   src/core/asar.cpp
   src/core/backup.cpp
   src/core/config.cpp
+  src/core/delta.cpp
   src/core/download.cpp
   src/core/errors.cpp
   src/core/feed.cpp
@@ -108,7 +109,8 @@ add_library(blueward_core STATIC
   src/core/sha256.cpp
   src/core/text.cpp
   src/core/zip.cpp
-  third_party/miniz/miniz.c)
+  third_party/miniz/miniz.c
+  third_party/zstd/zstddeclib.c)
 target_include_directories(blueward_core PUBLIC src third_party/miniz)
 target_link_libraries(blueward_core PUBLIC bcrypt winhttp cabinet shell32 ole32 user32)
 
@@ -140,6 +142,7 @@ add_executable(blueward_tests
   tests/test_json.cpp
   tests/test_sha256.cpp
   tests/test_manifest.cpp
+  tests/test_delta.cpp
   tests/test_zip.cpp
   tests/test_http.cpp
   tests/test_download.cpp

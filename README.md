@@ -4,24 +4,27 @@
 
 BLUEWARD is a Win32 + Direct2D launcher and patcher for the Japanese PC client of **Azur Promilia 1.0.2**. It replaces 5 to 16 resource files inside the game with a Russian translation archive published in this repository's releases, and puts the original files back on demand. A second button translates the official Yostar launcher itself. It is an unofficial fan tool, not affiliated with Yostar or Manjuu. It uses no account, sends no telemetry, and does not interact with the anti-cheat.
 
-Product version `0.1.9`; target game `1.0.2`. The resource revision is detected from the installed game, not compiled in: the launcher reads builtin and delta manifests and uses the highest revision it finds.
+Product version `0.1.10`; target game `1.0.2`. The resource revision is detected from the installed game, not compiled in: the launcher reads builtin and delta manifests and uses the highest revision it finds.
 
 ## How it works
 
 The launcher is one x64 GUI executable, `BLUEWARD.exe`, built as C++20/Win32 with the static MSVC runtime. The shell is Direct3D 11 + Direct2D 1.1 + DirectWrite. Official release builds embed an H.264 MP4 (`RT_RCDATA` 101, 4,128,422 bytes) played through Media Foundation, with no audio stream selected. The clip is official promotional media and is **not stored in this repository**; a source-only build omits it and keeps the gradient background. The video pauses when the window is minimized or loses foreground and resumes when active.
 
-The update feed is a schema-1 manifest at the canonical release URL. It names the launcher executable, one patch ZIP, and 5 to 16 payloads with two identities each: the file that must already be at the target (`before_size`, `before_sha256`) and the file that replaces it (`size`, `sha256`). Nothing is written to the game until both identities and the local resource revision have been checked. If the latest manifest's `patch.resource_revision` differs from the local revision, the launcher fetches `manifest-<localRevision>.json` beside it before concluding that no patch exists. A 404 or 410 on the latest manifest falls through to that per-revision file as well; only transport, TLS and 5xx failures are network errors. The launcher block is parsed and offered independently, so a compatibility manifest may keep an older patch while shipping a newer client.
+The update feed is a schema-1 manifest at the canonical release URL. It names the launcher executable, one patch ZIP, and 5 to 16 payloads with two identities each: the file that must already be at the target (`before_size`, `before_sha256`) and the file that replaces it (`size`, `sha256`). Nothing is written to the game until both identities and the local resource revision have been checked. If the latest manifest's `patch.resource_revision` differs from the local revision, the launcher fetches `manifest-<localRevision>-v2.json` first and then `manifest-<localRevision>.json` beside it before concluding that no patch exists. A 404 or 410 on either per-revision file falls through to the next one, and two misses are the normal no-patch state; only transport, TLS and 5xx failures are network errors. The launcher block is parsed and offered independently, so a compatibility manifest may keep an older patch while shipping a newer client.
+
+A delta release adds a schema-2 `manifest-<rev>-v2.json`: its patch block names a delta archive built with `zstd --patch-from` and a `fallback` full archive, and each payload may carry a `delta` block. Only 0.1.10 and newer request it; the schema-1 documents are unchanged, so 0.1.9 keeps working. See [Delta updates](#delta-updates).
 
 The publication convention is one Latest release with:
 
 | Asset | Meaning |
 | --- | --- |
 | `manifest.json` | the current default manifest; its patch block is the newest patch that existing clients can parse |
-| `manifest-<rev>.json` | the patch manifest for exactly resource revision `<rev>`; uploaded to the same Latest release |
+| `manifest-<rev>.json` | the schema-1 patch manifest for exactly resource revision `<rev>`; uploaded to the same Latest release |
+| `manifest-<rev>-v2.json` | the schema-2 delta manifest for `<rev>`, when a delta release exists; requested first by 0.1.10+ |
 | `BLUEWARD.exe` | the current launcher |
-| `patch-<rev>` tag | the patch archive for `<rev>`, at `releases/download/patch-<rev>/patch-<rev>.zip` |
+| `patch-<rev>` tag | the patch archives for `<rev>`: `patch-<rev>.zip` and, for a delta release, `patch-<rev>-delta.zip` |
 
-A revision that has no `manifest-<rev>.json` is a normal no-patch state: the launcher says `Патч для ревизии <rev> ещё не выпущен`, disables install, and writes nothing.
+A revision that has neither `manifest-<rev>-v2.json` nor `manifest-<rev>.json` is a normal no-patch state: the launcher says `Патч для ревизии <rev> ещё не выпущен`, disables install, and writes nothing.
 
 All user-visible strings are Russian and come from `src/core/messages.h`; error codes are stable and deterministic.
 
@@ -35,7 +38,7 @@ Toolchain used and verified: MSVC 19.44 (Visual Studio 2022 Build Tools), CMake 
 
 `build.cmd` runs `vswhere`, `vcvars64.bat`, configures CMake/Ninja in `Release` with the static CRT, builds `--clean-first`, runs `build\blueward_tests.exe`, and copies the result to `dist\BLUEWARD.exe`. A bare `cmake --build` outside a `vcvars64` shell fails to find the Windows headers; use the script. The background clip is not in the source tree: `build.cmd` detects its absence and builds the gradient-only variant. To reproduce the official artifact, place the clip at `res/bg/bg-720.mp4` (SHA-256 `3C57F682…C7015B`, 4,128,422 bytes) before building.
 
-The build is warning-free with `/W4 /permissive- /utf-8`. The executable has no `VCRUNTIME140.dll`, `MSVCP140.dll` or `d3dcompiler_*.dll` dependency. Official release artifact with the clip: 5,094,400 bytes, SHA-256 `7C9AFF698088A4A96D8B1FD3FCBCA3DA181E83F69EB218E2E8F5CD1964E746D2`; a source-only build without the clip is smaller and has a different hash.
+The build is warning-free with `/W4 /permissive- /utf-8`. The executable has no `VCRUNTIME140.dll`, `MSVCP140.dll` or `d3dcompiler_*.dll` dependency. Local 0.1.10 build with the clip: 5,408,256 bytes, SHA-256 `3E77B977EBCBBB81C2EE247C09981E2C14D1ED2D31167E2FBFD92405B3174BCE`; a source-only build without the clip is smaller and has a different hash. The release build is clean and its PE timestamp is not reproducible, so the published hash is the one recorded in `docs/RELEASE-0.1.10.md`.
 
 ## Run
 
@@ -69,6 +72,25 @@ On first start the launcher reads `%LOCALAPPDATA%\BLUEWARD\config.json`, auto-de
 
 The targets are read only from `patch.files[]` in the fetched manifest: `target`, `before_size`, `before_sha256`, `size`, and `sha256`. There is no compiled target table or baseline; a new resource revision needs a new manifest, not a new launcher. The parser accepts 5 to 16 entries. A source must match `[A-Za-z0-9][A-Za-z0-9._-]{0,63}` and be unique (case-insensitively); targets must be unique, use safe relative paths under `AzurPromiliaJP_Data/`, and keep unique basenames; sizes and hashes must be in range. Resolution tries each exact target path first. Only if it is absent, the launcher searches Res root A (`AzurPromiliaJP_Data\.res`) then Res root B (`AzurPromiliaJP_Data\StreamingAssets\.res`) for a regular file with the same basename; exactly one match across both roots is required. Reparse points, `.apbak` files, depth beyond 8, more than 200,000 entries and more than 15 seconds abort the resolution. The journal records whether the exact path or which root was used.
 
+## Delta updates
+
+A schema-2 manifest (`manifest-<rev>-v2.json`) is exactly:
+
+| Level | Keys |
+| --- | --- |
+| document | `schema` = `2`, `launcher`, `patch` |
+| `launcher` | `version`, `url`, `sha256`, `size` |
+| `patch` | `version`, `game_version`, `resource_revision`, `mode` = `"delta"`, `url`, `sha256`, `size`, `fallback`, `files` |
+| `fallback` | `url`, `sha256`, `size` |
+| `files[]` | `source`, `target`, `before_sha256`, `before_size`, `sha256`, `size`, optional `delta` |
+| `delta` | `codec` = `"zstd-patch"`, `frame` = `1`, `sha256`, `size` |
+
+`patch.url` is `releases/download/patch-<rev>/patch-<rev>-delta.zip`; `fallback.url` is the full `patch-<rev>.zip` from the same tag. The archive holds one root-level entry per `source`: a zstd frame built with `zstd --patch-from=<vanilla file>` when the entry has a `delta` block, or the complete payload when it does not. `delta.sha256`/`delta.size` identify the extracted frame, `sha256`/`size` identify the patched target. `schema` 1 keeps exactly seven patch keys and six file keys, so 0.1.9 never sees a key it rejects.
+
+Flow: Gate B checks every target against `before_*` before anything is downloaded. The archive is then downloaded, verified by size and SHA-256, and each entry is extracted and checked (CRC, then `delta.sha256`/`delta.size`). At commit time the base on disk is read and re-hashed, the frame is decoded into `<target>.blueward-new` with the base as its dictionary, and the result must match `size`/`sha256` before the existing `ReplaceFileW` transaction, journal and rollback take over. The decoder is the vendored single-file zstd 1.5.7, decoder-only; a frame that asks for more than a 256 MiB window is refused (zstd sizes the `--patch-from` window from the target, so the 130 MiB `vstring.bytes` frame needs 256 MiB). Output is streamed, never held whole in memory.
+
+A managed re-install holds the previous translation's output at the target, not the vanilla file a delta was built against. The launcher detects that through `install.json` at the gate and selects `patch.fallback` before the download, so the same five to sixteen files are installed whole. If the base changes after the archive was chosen, the job stops with `E_DELTA_BASE` and writes nothing. Delta errors are typed: `E_DELTA_CODEC` (unknown codec or frame version in the manifest), `E_DELTA_SIZE`, `E_DELTA_HASH`, `E_DELTA_BASE`, `E_DELTA_APPLY` (decoder or frame failure) and `E_DELTA_OUTPUT` (result size or SHA-256).
+
 ## Version gate
 
 The local revision is the highest numeric revision found in either place:
@@ -91,13 +113,13 @@ and exactly one detail: `Не найден файл: <basename>.`, `Не сов�
 ## Install transaction
 
 1. Refuse if `AzurPromiliaJP.exe` or `AZUPRO_JP_Gamelauncher.exe` runs.
-2. Download `patch.url` to `%LOCALAPPDATA%\BLUEWARD\downloads\patch-<revision>-<sha12>.part`, resuming with `Range`; verify size and SHA-256; rename to `.zip`.
+2. Download the selected archive — `patch.url`, or `patch.fallback` when the base is not the vanilla file — to `%LOCALAPPDATA%\BLUEWARD\downloads\patch-<revision>-<sha12>.part`, resuming with `Range`; verify size and SHA-256; rename to `.zip`.
 3. Open the ZIP (1–16 entries, store/deflate only, no ZIP64, encryption, directories or symlinks, ASCII root names) and extract only the allowlisted source names into `%LOCALAPPDATA%\BLUEWARD\staging\<revision>-<version>-<sha12>\`. An extra validated entry is ignored.
-4. Verify each payload's size, SHA-256 and CRC.
+4. Verify each payload's size, SHA-256 and CRC; a delta entry is verified against `delta.size`/`delta.sha256` instead of the target identity.
 5. Re-check the process gate and Gate B against the current files.
 6. Copy each target once to `%LOCALAPPDATA%\BLUEWARD\originals\<revision>\<basename>.apbak` and record it in `originals\index.json`; an existing original is reused only when it matches `before_*`. Nothing is written inside the game folder.
 7. Write `%LOCALAPPDATA%\BLUEWARD\backups\<YYYYMMDD-HHMMSS>\journal.json` before the first commit; each entry carries `backup_rel`.
-8. Replace each target through `<target>.blueward-new`, flush, hash, `ReplaceFileW` (or `MoveFileExW` fallback), verify the target, restore attributes.
+8. Replace each target through `<target>.blueward-new`, flush, hash, `ReplaceFileW` (or `MoveFileExW` fallback), verify the target, restore attributes. A delta entry decodes the frame into `<target>.blueward-new` from the re-hashed base instead of copying a staged payload.
 9. On success write schema-2 `%LOCALAPPDATA%\BLUEWARD\install.json` with `originals_root` and one `backup_rel` per entry, mark the journal `committed`, delete the journal, staging and archive, and keep every original.
 
 Any failure after the first commit rolls back every changed target in reverse order from its original, verifies `before_sha256`, restores attributes, removes the originals created by that attempt, prunes their index entries and deletes the journal. If rollback cannot restore a file, the journal is kept with status `rollback_failed` and the UI offers `Завершить откат`.
@@ -133,11 +155,11 @@ The official launcher requires administrator rights. BLUEWARD does not elevate a
 
 ## Self-update
 
-Self-update is in-process; there is no helper executable. The new `BLUEWARD.exe` is downloaded from the canonical latest URL, verified against `launcher.size`/`launcher.sha256`, and its `RT_MANIFEST` is read as data to compare `requestedExecutionLevel` with the current elevation. The file is copied to `BLUEWARD.exe.new`, verified, the running image is renamed to `BLUEWARD.exe.old`, `.new` is moved into place, the single-instance mutex is released, the new image starts with the original command line, and the old process exits. A failure after the rename restores `.old`, deletes `.new`, reacquires the mutex and keeps the launcher running with a stable `E_SELFUPDATE_*` code. The next start deletes `.old` and `.new` with three 200 ms retries. 0.1.1 and older cannot follow GitHub's `release-assets.githubusercontent.com` redirect, so their self-update fails; those users must download 0.1.6 manually once. From 0.1.2 onward self-update works through that host.
+Self-update is in-process; there is no helper executable. The new `BLUEWARD.exe` is downloaded from the canonical latest URL, verified against `launcher.size`/`launcher.sha256`, and its `RT_MANIFEST` is read as data to compare `requestedExecutionLevel` with the current elevation. The file is copied to `BLUEWARD.exe.new`, verified, the running image is renamed to `BLUEWARD.exe.old`, `.new` is moved into place, the single-instance mutex is released, the new image starts with the original command line, and the old process exits. A failure after the rename restores `.old`, deletes `.new`, reacquires the mutex and keeps the launcher running with a stable `E_SELFUPDATE_*` code. The next start deletes `.old` and `.new` with three 200 ms retries. 0.1.1 and older cannot follow GitHub's `release-assets.githubusercontent.com` redirect, so their self-update fails; those users must download 0.1.10 manually once. From 0.1.2 onward self-update works through that host.
 
 ## Network
 
-Initial requests are only the canonical `https://github.com/nightfun-pixel/ap-launcher/...` release URLs: the latest manifest, `manifest-<revision>.json`, `BLUEWARD.exe`, and `patch-<revision>.zip`. Redirects are followed at most five times and only to `github.com`, `objects.githubusercontent.com` or `release-assets.githubusercontent.com`, HTTPS, port 443, no userinfo, no fragment; a signed query is allowed only on a redirect target. Hosts are matched exactly, so `release-assets.githubusercontent.com.evil` is refused. A loop is detected by the visited URL set. TLS certificate and host-name validation stay enabled; TLS 1.2 or newer is required. The client sends `GET`, `User-Agent: BLUEWARD/0.1.9 (Windows NT 10.0; Win64; x64)`, `Accept-Encoding: identity`, no cookies, no authorization, no referer. The manifest cap is 262,144 bytes; the archive cap is 2,147,483,648 bytes; one payload cap is 1,073,741,824 bytes. Network errors and 5xx are retried up to three times with 1/2/4 s backoff; 404 and 410 are not retried. The implementation never calls the GitHub API host.
+Initial requests are only the canonical `https://github.com/nightfun-pixel/ap-launcher/...` release URLs: the latest manifest, `manifest-<revision>-v2.json`, `manifest-<revision>.json`, `BLUEWARD.exe`, and the tagged `patch-<revision>.zip` or `patch-<revision>-delta.zip`. Redirects are followed at most five times and only to `github.com`, `objects.githubusercontent.com` or `release-assets.githubusercontent.com`, HTTPS, port 443, no userinfo, no fragment; a signed query is allowed only on a redirect target. Hosts are matched exactly, so `release-assets.githubusercontent.com.evil` is refused. A loop is detected by the visited URL set. TLS certificate and host-name validation stay enabled; TLS 1.2 or newer is required. The client sends `GET`, `User-Agent: BLUEWARD/0.1.10 (Windows NT 10.0; Win64; x64)`, `Accept-Encoding: identity`, no cookies, no authorization, no referer. The manifest cap is 262,144 bytes; the archive cap is 2,147,483,648 bytes; one payload cap is 1,073,741,824 bytes. Network errors and 5xx are retried up to three times with 1/2/4 s backoff; 404 and 410 are not retried. The implementation never calls the GitHub API host.
 
 ## Tests
 
@@ -146,17 +168,18 @@ build.cmd
 & "C:\Program Files\CMake\bin\ctest.exe" --test-dir build --output-on-failure
 ```
 
-Current result: **1423 checks, 0 failed**. CTest name `core`. The suite runs headless, uses only `%TEMP%\blueward-tests-<pid>-<n>`, a loopback HTTP server and a synthetic `AZUPRO_JP` tree; it never opens or writes the real installed game. It covers:
+Current result: **1627 checks, 0 failed**. CTest name `core`. The suite runs headless, uses only `%TEMP%\blueward-tests-<pid>-<n>`, a loopback HTTP server and a synthetic `AZUPRO_JP` tree; it never opens or writes the real installed game. It covers:
 
 | Area | Checks |
 | --- | --- |
 | JSON, SHA-256, manifest schema/limits/URLs/hashes/sizes, exact gate messages | `tests/test_json.cpp`, `test_sha256.cpp`, `test_manifest.cpp` |
 | HTTP allowlist, redirect refusal, loopback 200/302/404/truncated body | `tests/test_http.cpp` |
 | Resumable `.part`, 206/200/416, hash mismatch deletion, cancel, retry | `tests/test_download.cpp` |
+| Delta round trip against a committed zstd frame, base/hash/size failures, truncated and padded frames, 256 MiB window limit | `tests/test_delta.cpp` |
 | ZIP store/deflate, 5/6/7/4/0 entries, traversal, Unicode, directory, symlink, encryption, CRC, ZIP64, truncation, duplicates | `tests/test_zip.cpp` |
-| Target resolution, fallback, ambiguity, revision gate, before gate, managed reinstall, install/rollback/restore, partial restore | `tests/test_installer.cpp` |
+| Target resolution, fallback, ambiguity, revision gate, before gate, managed reinstall, install/rollback/restore, partial restore, delta install and fallback | `tests/test_installer.cpp` |
 | Game detection, normalized paths, version detection, builtin/delta revision detection, process probes | `tests/test_gamepath.cpp` |
-| Latest/fallback manifest selection, 404 latest and 404 fallback no-patch states, 5xx error, independent launcher update | `tests/test_feed.cpp` |
+| Latest/fallback manifest selection, v2-first delta selection, 404 latest and 404 fallback no-patch states, 5xx error, independent launcher update | `tests/test_feed.cpp` |
 | Config defaults/round-trip/corrupt rename, Telegram validation, log rotation/format/sanitisation | `tests/test_config.cpp`, `test_log.cpp` |
 | Self-update versioning, file handoff, rollback, cleanup, manifest level read | `tests/test_self_update.cpp` |
 | Single instance, page models, exact UI states, geometry | `tests/test_single_instance.cpp`, `test_pages.cpp` |
@@ -174,18 +197,20 @@ The headless suite implements the mechanical subset; `docs/GAPS.md` lists the ma
 | Background clip | Official Azur Promilia JP site hero clip, re-encoded; **not stored in this repository** | © Manjuu Co., Ltd. / Yostar, Inc.; release build only, do not redistribute without permission |
 | UI font | system Segoe UI | no font file shipped |
 | `third_party/miniz` | miniz 2.2.0 | MIT; license in `third_party/miniz/LICENSE` |
+| `third_party/zstd` | zstd 1.5.7 single-file decoder (`zstddeclib.c`) | BSD-3; license in `third_party/zstd/LICENSE` |
 
 The background clip is official promotional media, not a fan asset. It is **not distributed in this source tree**; official release binaries embed it, and source builds fall back to the gradient. See `docs/ATTRIBUTION.md`.
 
 ## Known gaps
 
 - The local tree has builtin `3075915` and delta `3273853`; the launcher reports `3273853`, and `manifest-3273853.json` is published. Install and restore have still only been exercised on a synthetic tree; the real-game acceptance run is outstanding.
+- The delta path is verified by a committed zstd frame against a 33 KB base and by synthetic delta installs. A real multi-megabyte delta archive (71 MB measured) has not been downloaded or applied to the live game yet, and the 256 MiB window limit has only been exercised with a hand-built frame header.
 - The live window was built and resource-inspected, but the manual video/DPI/keyboard tests (T-006, T-008, T-009, T-018) have not been run on a desktop.
 - TLS loopback with self-signed/expired/wrong-host certificates (T-047) and capture-proxy instrumentation (T-052, T-058, T-125) are not automated; WinHTTP keeps validation on by default.
 - Elevation comparison is implemented and the `asInvoker` path is tested; a `requireAdministrator` fixture (T-120) and real UAC runs (T-023, T-119) are manual.
 - Disk-space, per-game mutex contention, `ReplaceFileW` failure injection, ACL preservation, crash-kill recovery and UI responsiveness are not fully automated.
 - The executable is unsigned; SmartScreen will warn on first run.
-- The published 0.1.1 launcher cannot follow GitHub's release-assets redirect and cannot self-update; 0.1.9 must be downloaded manually once. The 0.1.2+ allowlist accepts only the documented `release-assets.githubusercontent.com` host, not a wildcard.
+- The published 0.1.1 launcher cannot follow GitHub's release-assets redirect and cannot self-update; 0.1.10 must be downloaded manually once. The 0.1.2+ allowlist accepts only the documented `release-assets.githubusercontent.com` host, not a wildcard.
 - The official-launcher button is verified against the real 1.8.1 archive in a temporary folder and a copied launcher, not against a live install in this release. A launcher build other than 1.8.1 fails closed until the pack is rebuilt.
 - News translations are a dictionary of the published headlines; `news.json` and the embedded pack are updated by hand.
 

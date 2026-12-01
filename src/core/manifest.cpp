@@ -339,6 +339,13 @@ bool IsCanonicalPatchUrl(std::string_view url, std::string_view revision) {
     return url == expected;
 }
 
+bool IsCanonicalDeltaUrl(std::string_view url, std::string_view revision) {
+    if (!IsDigits(revision, 12)) return false;
+    const std::string expected =
+        std::string(kReleasePrefix) + "download/patch-" + std::string(revision) + "/patch-" + std::string(revision) + "-delta.zip";
+    return url == expected;
+}
+
 std::string ManifestUrlForRevision(std::string_view revision) {
     if (!IsDigits(revision, 12)) return {};
     std::string base = kFeedUrl;
@@ -350,6 +357,20 @@ std::string ManifestUrlForRevision(std::string_view revision) {
 
 bool IsCanonicalManifestUrlForRevision(std::string_view url, std::string_view revision) {
     const std::string expected = ManifestUrlForRevision(revision);
+    return !expected.empty() && url == expected;
+}
+
+std::string ManifestUrlV2ForRevision(std::string_view revision) {
+    if (!IsDigits(revision, 12)) return {};
+    std::string base = kFeedUrl;
+    const std::string suffix = "/manifest.json";
+    if (base.size() <= suffix.size() || base.compare(base.size() - suffix.size(), suffix.size(), suffix) != 0) return {};
+    base.resize(base.size() - suffix.size());
+    return base + "/manifest-" + std::string(revision) + "-v2.json";
+}
+
+bool IsCanonicalManifestUrlV2ForRevision(std::string_view url, std::string_view revision) {
+    const std::string expected = ManifestUrlV2ForRevision(revision);
     return !expected.empty() && url == expected;
 }
 
@@ -377,8 +398,10 @@ bool IsAllowedDownloadUrl(std::string_view url, std::string& why) {
     const std::string manifestPrefix = repo.substr(host.size()) + "/releases/latest/download/manifest-";
     if (path.rfind(manifestPrefix, 0) == 0 && path.size() > manifestPrefix.size() + 5 &&
         path.compare(path.size() - 5, 5, ".json") == 0) {
-        const std::string revision = path.substr(manifestPrefix.size(), path.size() - manifestPrefix.size() - 5);
-        if (IsCanonicalManifestUrlForRevision(url, revision)) return true;
+        std::string revision = path.substr(manifestPrefix.size(), path.size() - manifestPrefix.size() - 5);
+        const bool v2 = revision.size() > 3 && revision.compare(revision.size() - 3, 3, "-v2") == 0;
+        if (v2) revision.resize(revision.size() - 3);
+        if (v2 ? IsCanonicalManifestUrlV2ForRevision(url, revision) : IsCanonicalManifestUrlForRevision(url, revision)) return true;
     }
     const std::string pathPrefix = repo.substr(host.size()) + "/releases/download/patch-";
     if (path.rfind(pathPrefix, 0) == 0) {
@@ -388,7 +411,7 @@ bool IsAllowedDownloadUrl(std::string_view url, std::string& why) {
             return false;
         }
         const std::string revision = path.substr(pathPrefix.size(), slash - pathPrefix.size());
-        if (IsCanonicalPatchUrl(url, revision)) return true;
+        if (IsCanonicalPatchUrl(url, revision) || IsCanonicalDeltaUrl(url, revision)) return true;
     }
     why = "only the canonical github.com https release URLs are allowed";
     return false;
@@ -512,16 +535,25 @@ bool ParseManifest(std::string_view json, Manifest& out, std::string& error, std
     if (!ExactKeys(document, {"schema", "launcher", "patch"})) return fail("E_MANIFEST_SCHEMA", "manifest must have exactly schema, launcher, patch");
 
     const Json* schema = document.Find("schema");
-    if (!schema || !schema->isInteger() || schema->asInt() != 1) return fail("E_MANIFEST_SCHEMA", "schema: must be 1");
+    if (!schema || !schema->isInteger() || (schema->asInt() != 1 && schema->asInt() != 2))
+        return fail("E_MANIFEST_SCHEMA", "schema: must be 1 or 2");
+    const int schemaVersion = static_cast<int>(schema->asInt());
     const Json* launcher = document.Find("launcher");
     if (!launcher || !ExactKeys(*launcher, {"version", "url", "sha256", "size"}))
         return fail("E_MANIFEST_SCHEMA", "launcher: must have exactly version, url, sha256, size");
     const Json* patch = document.Find("patch");
-    if (!patch || !ExactKeys(*patch, {"version", "game_version", "resource_revision", "url", "sha256", "size", "files"}))
-        return fail("E_MANIFEST_SCHEMA", "patch: must have exactly version, game_version, resource_revision, url, sha256, size, files");
+    if (schemaVersion == 1) {
+        if (!patch || !ExactKeys(*patch, {"version", "game_version", "resource_revision", "url", "sha256", "size", "files"}))
+            return fail("E_MANIFEST_SCHEMA", "patch: must have exactly version, game_version, resource_revision, url, sha256, size, files");
+    } else {
+        if (!patch ||
+            !ExactKeys(*patch, {"version", "game_version", "resource_revision", "mode", "url", "sha256", "size", "fallback", "files"}))
+            return fail("E_MANIFEST_SCHEMA",
+                        "patch: must have exactly version, game_version, resource_revision, mode, url, sha256, size, fallback, files");
+    }
 
     Manifest manifest;
-    manifest.schema = 1;
+    manifest.schema = schemaVersion;
     manifest.sha256 = [&] {
         std::string hash;
         Sha256String(json, hash);
@@ -554,8 +586,33 @@ bool ParseManifest(std::string_view json, Manifest& out, std::string& error, std
         return fail("E_MANIFEST_SCHEMA", FieldError("patch.resource_revision", "must be a string of 1..12 digits"));
     manifest.patch.resourceRevision = revision->asString();
     const Json* patchUrl = patch->Find("url");
-    if (!patchUrl || !patchUrl->isString() || !IsCanonicalPatchUrl(patchUrl->asString(), manifest.patch.resourceRevision))
-        return fail("E_NET_URL", FieldError("patch.url", "must be the canonical tagged patch archive URL"));
+    if (!patchUrl || !patchUrl->isString())
+        return fail("E_NET_URL", FieldError("patch.url", "must be a string"));
+    if (schemaVersion == 1) {
+        if (!IsCanonicalPatchUrl(patchUrl->asString(), manifest.patch.resourceRevision))
+            return fail("E_NET_URL", FieldError("patch.url", "must be the canonical tagged patch archive URL"));
+    } else {
+        const Json* mode = patch->Find("mode");
+        if (!mode || !mode->isString() || mode->asString() != "delta")
+            return fail("E_MANIFEST_SCHEMA", FieldError("patch.mode", "must be \"delta\""));
+        if (!IsCanonicalDeltaUrl(patchUrl->asString(), manifest.patch.resourceRevision))
+            return fail("E_NET_URL", FieldError("patch.url", "must be the canonical tagged delta archive URL"));
+        manifest.patch.delta = true;
+
+        const Json* fallback = patch->Find("fallback");
+        if (!fallback || !ExactKeys(*fallback, {"url", "sha256", "size"}))
+            return fail("E_MANIFEST_SCHEMA", "patch.fallback: must have exactly url, sha256, size");
+        const Json* fallbackUrl = fallback->Find("url");
+        if (!fallbackUrl || !fallbackUrl->isString() ||
+            !IsCanonicalPatchUrl(fallbackUrl->asString(), manifest.patch.resourceRevision))
+            return fail("E_NET_URL", FieldError("patch.fallback.url", "must be the canonical tagged patch archive URL"));
+        manifest.patch.fallback.url = fallbackUrl->asString();
+        if (!Hex64(fallback->Find("sha256"), manifest.patch.fallback.sha256))
+            return fail("E_MANIFEST_SCHEMA", FieldError("patch.fallback.sha256", "must be 64 lower-case hex characters"));
+        if (!PositiveSize(fallback->Find("size"), 1, kArchiveSizeLimit, manifest.patch.fallback.size))
+            return fail("E_MANIFEST_SCHEMA", FieldError("patch.fallback.size", "must be 1..2147483648"));
+        manifest.patch.hasFallback = true;
+    }
     manifest.patch.url = patchUrl->asString();
     if (!Hex64(patch->Find("sha256"), manifest.patch.sha256))
         return fail("E_MANIFEST_SCHEMA", FieldError("patch.sha256", "must be 64 lower-case hex characters"));
@@ -571,8 +628,13 @@ bool ParseManifest(std::string_view json, Manifest& out, std::string& error, std
     std::vector<std::string> basenames;
     std::uint64_t totalSize = 0;
     for (const Json& item : files->items()) {
-        if (!ExactKeys(item, {"source", "target", "before_sha256", "before_size", "sha256", "size"}))
-            return fail("E_MANIFEST_SCHEMA", "patch.files[]: has the wrong keys");
+        const bool hasDelta = item.Find("delta") != nullptr;
+        const bool shapeOk =
+            hasDelta ? ExactKeys(item, {"source", "target", "before_sha256", "before_size", "sha256", "size", "delta"})
+                     : ExactKeys(item, {"source", "target", "before_sha256", "before_size", "sha256", "size"});
+        if (!shapeOk) return fail("E_MANIFEST_SCHEMA", "patch.files[]: has the wrong keys");
+        if (hasDelta && schemaVersion == 1)
+            return fail("E_MANIFEST_SCHEMA", "patch.files[].delta: requires schema 2");
         const Json* source = item.Find("source");
         if (!source || !source->isString() || !IsPayloadSourceName(source->asString()))
             return fail("E_MANIFEST_SOURCE", FieldError("patch.files[].source", "must match [A-Za-z0-9][A-Za-z0-9._-]{0,63}"));
@@ -604,6 +666,24 @@ bool ParseManifest(std::string_view json, Manifest& out, std::string& error, std
             return fail("E_MANIFEST_SCHEMA", FieldError("patch.files[].sha256", "must be 64 lower-case hex characters"));
         if (!PositiveSize(item.Find("size"), 1, kPayloadSizeLimit, file.size))
             return fail("E_MANIFEST_SCHEMA", FieldError("patch.files[].size", "must be 1..1073741824"));
+        if (hasDelta) {
+            const Json* delta = item.Find("delta");
+            if (!ExactKeys(*delta, {"codec", "frame", "sha256", "size"}))
+                return fail("E_MANIFEST_SCHEMA", "patch.files[].delta: must have exactly codec, frame, sha256, size");
+            const Json* codec = delta->Find("codec");
+            if (!codec || !codec->isString() || codec->asString() != "zstd-patch")
+                return fail("E_DELTA_CODEC", FieldError("patch.files[].delta.codec", "must be \"zstd-patch\""));
+            const Json* frame = delta->Find("frame");
+            if (!frame || !frame->isInteger() || frame->asInt() != 1)
+                return fail("E_DELTA_CODEC", FieldError("patch.files[].delta.frame", "must be 1"));
+            file.hasDelta = true;
+            file.delta.codec = codec->asString();
+            file.delta.frame = 1;
+            if (!Hex64(delta->Find("sha256"), file.delta.sha256))
+                return fail("E_MANIFEST_SCHEMA", FieldError("patch.files[].delta.sha256", "must be 64 lower-case hex characters"));
+            if (!PositiveSize(delta->Find("size"), 1, kPayloadSizeLimit, file.delta.size))
+                return fail("E_DELTA_SIZE", FieldError("patch.files[].delta.size", "must be 1..1073741824"));
+        }
         totalSize += file.size;
         if (totalSize > kArchiveSizeLimit) return fail("E_MANIFEST_SCHEMA", "the payloads exceed 2147483648 bytes");
         manifest.patch.files.push_back(std::move(file));

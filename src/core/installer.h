@@ -26,6 +26,9 @@ struct ResolvedFile {
     std::string resolvedVia;  // exact, fallback-a, fallback-b, missing
     std::string beforeSha256, sha256;
     std::uint64_t beforeSize = 0, size = 0;
+    bool hasDelta = false;      // the manifest carries a zstd patch for this file
+    std::string deltaSha256;    // identity of the extracted frame
+    std::uint64_t deltaSize = 0;
     bool missing = false;
     bool backupReused = false;
     DWORD attributes = FILE_ATTRIBUTE_NORMAL;
@@ -36,6 +39,11 @@ struct InstallPlan {
     std::string patchVersion, gameVersion, resourceRevision, manifestSha256;
     std::uint64_t zipSize = 0;
     std::string zipSha256;
+    std::string archiveUrl;  // the archive the UI downloads: delta when offered, else the full one
+    bool deltaArchive = false;
+    bool hasFallback = false;
+    std::string fallbackUrl, fallbackSha256;
+    std::uint64_t fallbackSize = 0;
     std::wstring gameDir, resRoot;
     std::vector<ResolvedFile> files;
     std::string errorCode;
@@ -72,6 +80,12 @@ struct InstallReport {
 // Resolves every target: exact path first, then the unique basename fallback under Res root A and
 // B. Missing files are carried to Gate B; ambiguity/reparse/search limits fail with a code.
 bool BuildPlan(const Manifest& manifest, const std::wstring& gameDir, InstallPlan& plan, std::string& error);
+
+// Switches a schema-2 plan to `patch.fallback`, the full archive. Used when the disk holds a
+// previous translation's output, which is not the base a delta was built against. A schema-1 plan
+// is already full and is left unchanged; a schema-2 plan without a fallback fails with
+// E_MANIFEST_SCHEMA.
+bool SelectFullPatch(InstallPlan& plan, std::string& error);
 
 // Gate A: local revision must be known and equal plan.resourceRevision. Unknown skips the gate.
 bool CheckGameRevision(const InstallPlan& plan, std::wstring& message, std::string* code = nullptr);
