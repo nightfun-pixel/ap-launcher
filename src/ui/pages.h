@@ -7,12 +7,13 @@
 #include <vector>
 
 #include "core/baseline_state.h"
+#include "core/launcher_patch.h"
 
 namespace blueward::ui {
 
 enum class Page { Main, Settings };
 
-enum class Job { None, Checking, Installing, Restoring, Updating };
+enum class Job { None, Checking, Installing, Restoring, Updating, Launcher };
 
 struct AppView {
     Page page = Page::Main;
@@ -46,6 +47,9 @@ struct AppView {
     LocalState localState = LocalState::NoGame;
     std::wstring gateDetail;
     std::wstring gateCode;
+    bool launcherFound = false;
+    OfficialLauncherState launcherState = OfficialLauncherState::NotFound;
+    bool launcherOwned = false;  // state.json names a patch BLUEWARD applied to this archive
 };
 
 struct UiRow {

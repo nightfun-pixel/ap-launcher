@@ -2,7 +2,7 @@
 
 # Test gaps
 
-The test matrix uses T-001…T-139 case numbers. The CTest suite (`build\blueward_tests.exe`, 1325 checks) automates the mechanical part. This page lists what it does not automate, so a green run is not read as full coverage.
+The test matrix uses T-001…T-139 case numbers. The CTest suite (`build\blueward_tests.exe`, 1423 checks) automates the mechanical part. This page lists what it does not automate, so a green run is not read as full coverage.
 
 ## Covered headlessly
 
@@ -53,6 +53,20 @@ The test matrix uses T-001…T-139 case numbers. The CTest suite (`build\bluewar
 | T-124 | Self-update while busy or with a lower version | The busy guard and version comparison are implemented; the UI path is manual. |
 | T-126, T-127, T-128, T-129, T-130 | Shell/process instrumentation, handle audit, reparse fixtures, path fuzzing | Code review and instrumentation, not CTest. |
 | T-132, T-133, T-134, T-135, T-136, T-137, T-138, T-139 | Size/line count, startup/CPU/RAM, OS matrix, locale, CI, real-game acceptance, manifest cache | Manual, CI or the real game. |
+| L-01…L-06 | Official-launcher patch on a live install: translate, restart, restore, launcher running, launcher updated by Yostar, non-writable folder | The asar writer, pack application, adoption, restore and refusal paths are covered by `tests/test_launcher_patch.cpp` on synthetic archives, and the real 1.8.1 archive was patched and restored byte-identically in a temporary copy. A live install needs the launcher closed, and the official launcher runs as `requireAdministrator`. |
+
+## Official launcher checks
+
+The button's mechanical part is automated; these still need a person:
+
+| Case | Expected |
+| --- | --- |
+| L-01 | Launcher open → click `Перевести лаунчер` → `Закройте официальный лаунчер`; `app.asar` unchanged (same size and write time). |
+| L-02 | Launcher closed, Japanese install → patch → the row turns `русский перевод`, the launcher starts with Russian UI, tabs and news. |
+| L-03 | Patch again → `Перевод лаунчера уже установлен.`, no write. |
+| L-04 | `Вернуть лаунчер` → the row turns `японский`, the launcher starts in Japanese; the SHA-256 equals the pre-patch copy. |
+| L-05 | Launcher updated by Yostar so `resources\app.asar` changed → the row says `изменён другим инструментом`; patch refuses with a stable code and writes nothing. |
+| L-06 | `C:\YostarGames` not writable for the current user → patch reports the write failure, the original archive is untouched. |
 
 ## Hosting
 

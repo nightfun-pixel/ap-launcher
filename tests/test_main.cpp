@@ -27,6 +27,7 @@ void RunPageTests();
 void RunFeedTests();
 void RunLogTests();
 void RunSourceScanTests();
+void RunLauncherTests();
 
 int main() {
     setvbuf(stdout, nullptr, _IONBF, 0);
@@ -71,6 +72,8 @@ int main() {
     std::printf("log done\n");
     RunSourceScanTests();
     std::printf("source scan done\n");
+    RunLauncherTests();
+    std::printf("launcher done\n");
 
     blueward::DeleteTree(g_tempRoot);
     std::printf("%d checks, %d failed\n", g_checks, g_failures);

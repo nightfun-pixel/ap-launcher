@@ -194,8 +194,10 @@ void LauncherWindow::Activate(const std::wstring& id) {
     else if (id == L"openlog") app_->OpenLog();
     else if (id == L"back") app_->SetPage(ui::Page::Main);
     else if (id == L"recover") app_->RecoverUnfinished();
+    else if (id == L"launcher") app_->LauncherAction();
     else if (id == L"retry") {
-        if (view.errorCode.find(L"RESTORE") != std::wstring::npos) app_->StartRestore();
+        if (view.errorCode.find(L"LAUNCHER") != std::wstring::npos) app_->LauncherAction();
+        else if (view.errorCode.find(L"RESTORE") != std::wstring::npos) app_->StartRestore();
         else app_->StartInstall();
     } else if (id == L"copy") {
         std::wstring text = view.error;

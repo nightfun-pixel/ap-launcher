@@ -41,6 +41,16 @@ UiModel BuildMain(const AppView& view) {
                                                (view.installedAt.empty() ? std::wstring() : L" · " + view.installedAt)
                                          : L"Перевод не установлен",
                           view.installed});
+    {
+        std::wstring value = L"не найден";
+        switch (view.launcherState) {
+            case OfficialLauncherState::Original: value = L"японский"; break;
+            case OfficialLauncherState::Patched: value = L"русский перевод"; break;
+            case OfficialLauncherState::Modified: value = L"изменён другим инструментом"; break;
+            case OfficialLauncherState::NotFound: break;
+        }
+        model.rows.push_back({L"text", L"Лаунчер Yostar", value, view.launcherState == OfficialLauncherState::Patched});
+    }
     if (view.updateAvailable && !view.latestPatch.empty())
         model.rows.push_back({L"text", L"Обновление", L"доступно " + view.latestPatch, true});
 
@@ -64,13 +74,16 @@ UiModel BuildMain(const AppView& view) {
             model.buttons.push_back({L"restore", L"Вернуть оригинал", false, view.installed && !busy});
         }
         if (view.launcherUpdate) model.buttons.push_back({L"update", L"Обновить BLUEWARD", false, true});
+        if (view.launcherFound)
+            model.buttons.push_back({L"launcher", view.launcherOwned ? L"Вернуть лаунчер" : L"Перевести лаунчер",
+                                     false, !busy});
         if (!view.error.empty()) {
             model.buttons.push_back({L"copy", L"Скопировать ошибку", false, true});
             model.buttons.push_back({L"retry", L"Повторить", false, true});
         }
     }
 
-    model.showProgress = busy;
+    model.showProgress = busy && view.job != Job::Launcher;
     model.progress = std::clamp(view.progress, 0.0, 1.0);
     model.percent = FormatPercent(view.progress);
     if (busy || !view.error.empty()) {

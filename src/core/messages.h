@@ -39,6 +39,17 @@ inline constexpr const char* kSelfVerifying = "Проверяем BLUEWARD…";
 inline constexpr const char* kSelfHandoff = "Перезапускаем BLUEWARD…";
 inline constexpr const char* kUnfinished = "Незавершённая установка";
 inline constexpr const char* kUnknown = "неизвестна";
+inline constexpr const char* kLauncherPatching = "Переводим официальный лаунчер…";
+inline constexpr const char* kLauncherPatched = "Русский перевод лаунчера установлен. Запустите лаунчер заново.";
+inline constexpr const char* kLauncherAlready = "Перевод лаунчера уже установлен.";
+inline constexpr const char* kLauncherRestoring = "Возвращаем оригинальный лаунчер…";
+inline constexpr const char* kLauncherRestored = "Оригинальный лаунчер восстановлен.";
+inline constexpr const char* kLauncherRestoreNone = "Оригинальный лаунчер уже на месте.";
+inline constexpr const char* kLauncherNotFound = "Официальный лаунчер не найден.";
+inline constexpr const char* kLauncherUnsupported = "Эта версия официального лаунчера не поддерживается. Обновите BLUEWARD.";
+inline constexpr const char* kLauncherForeign = "Файл лаунчера изменён другим инструментом. Верните оригинал и повторите.";
+inline constexpr const char* kLauncherBroken = "Не удалось прочитать файл лаунчера: app.asar повреждён.";
+inline constexpr const char* kLauncherNoOriginal = "Сохранённый оригинал лаунчера не найден — вернуть его можно только переустановкой лаунчера.";
 
 inline std::wstring FromUtf8(const char* text) {
     if (!text) return {};

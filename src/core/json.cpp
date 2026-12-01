@@ -391,4 +391,49 @@ std::string DumpJson(const Json& value) {
     return out;
 }
 
+namespace {
+
+void DumpCompact(const Json& v, std::string& out) {
+    switch (v.type()) {
+        case Json::Type::Null: out += "null"; break;
+        case Json::Type::Bool: out += v.asBool() ? "true" : "false"; break;
+        case Json::Type::Number:
+            if (v.isInteger()) {
+                out += std::to_string(v.asInt());
+            } else {
+                char buffer[40];
+                const auto result = std::to_chars(buffer, buffer + sizeof buffer, v.asDouble());
+                out.append(buffer, result.ptr);
+            }
+            break;
+        case Json::Type::String: AppendEscaped(out, v.asString()); break;
+        case Json::Type::Array:
+            out += '[';
+            for (std::size_t i = 0; i < v.items().size(); ++i) {
+                if (i) out += ',';
+                DumpCompact(v.items()[i], out);
+            }
+            out += ']';
+            break;
+        case Json::Type::Object:
+            out += '{';
+            for (std::size_t i = 0; i < v.members().size(); ++i) {
+                if (i) out += ',';
+                AppendEscaped(out, v.members()[i].first);
+                out += ':';
+                DumpCompact(v.members()[i].second, out);
+            }
+            out += '}';
+            break;
+    }
+}
+
+}  // namespace
+
+std::string DumpJsonCompact(const Json& value) {
+    std::string out;
+    DumpCompact(value, out);
+    return out;
+}
+
 }  // namespace blueward

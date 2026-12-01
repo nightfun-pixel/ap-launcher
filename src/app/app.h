@@ -13,6 +13,7 @@
 #include "core/config.h"
 #include "core/feed.h"
 #include "core/installer.h"
+#include "core/launcher_patch.h"
 #include "core/manifest.h"
 #include "ui/pages.h"
 
@@ -51,6 +52,8 @@ public:
     void StartRestore();
     void StartGame();
     void StartSelfUpdate();
+    void LauncherAction();
+    void StartLauncherJob(bool restore);
     void CheckFeed(bool announce);
     void CancelJob();
     bool Busy() const { return busy_; }
@@ -91,6 +94,7 @@ private:
     Config config_;
     ui::AppView view_;
     std::wstring exePath_, exeDir_, stateDir_, backupsDir_, cacheDir_, logsDir_, logPath_, stagingDir_, downloadsDir_;
+    OfficialLauncher launcher_;
     std::function<void()> releaseMutex_;
     std::function<bool()> reacquireMutex_;
     std::wstring lastGateDetail_;

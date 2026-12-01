@@ -13,6 +13,8 @@
 #include "core/fileio.h"
 #include "core/gamepath.h"
 #include "core/http.h"
+#include "core/launcher_pack.h"
+#include "core/launcher_patch.h"
 #include "core/log.h"
 #include "core/messages.h"
 #include "core/self_update.h"
@@ -147,6 +149,12 @@ void App::RefreshState() {
     view_.canInstall = gate.canInstall && !view_.noPatch && !(view_.feedChecked && !view_.patchAvailable);
     view_.gateDetail = gate.detail;
     view_.gateCode = Widen(gate.code);
+    {
+        view_.launcherFound = FindOfficialLauncher(config_.gamePath, launcher_);
+        view_.launcherState = view_.launcherFound ? ReadOfficialLauncherState(stateDir_, launcher_)
+                                                  : OfficialLauncherState::NotFound;
+        view_.launcherOwned = view_.launcherFound && LauncherStatePresent(stateDir_);
+    }
     if (gate.detail != lastGateDetail_) {
         if (gate.state == LocalState::NeedsGameUpdate) LogWarn(L"локальная проверка: " + gate.detail);
         else if (gate.state == LocalState::Ready) LogInfo(L"локальная проверка: все пять целей совпадают");
@@ -449,6 +457,53 @@ void App::RecoverUnfinished() {
         result->message = message;
         result->refresh = true;
         view_.unfinished = false;
+        if (window_ && window_->hwnd()) {
+            if (!PostMessageW(window_->hwnd(), kMsgJobDone, 0, reinterpret_cast<LPARAM>(result))) delete result;
+        } else {
+            delete result;
+        }
+    });
+    if (window_) window_->Invalidate();
+}
+
+void App::LauncherAction() { StartLauncherJob(view_.launcherOwned); }
+
+void App::StartLauncherJob(bool restore) {
+    if (busy_) return;
+    if (!view_.launcherFound) {
+        SetError(msg::FromUtf8(msg::kLauncherNotFound));
+        if (window_) window_->Invalidate();
+        return;
+    }
+    if (worker_.joinable()) worker_.join();
+    busy_ = true;
+    cancel_ = false;
+    view_.job = ui::Job::Launcher;
+    view_.status = msg::FromUtf8(restore ? msg::kLauncherRestoring : msg::kLauncherPatching);
+    view_.progress = 0.0;
+    ClearError();
+    const OfficialLauncher launcher = launcher_;
+    worker_ = std::thread([this, launcher, restore] {
+        auto* result = new JobResult();
+        std::wstring message;
+        bool ok = false;
+        if (restore) {
+            ok = RestoreOfficialLauncher(launcher, stateDir_, [] { return IsProcessRunning(kGameLauncherExe); }, message);
+        } else {
+            LauncherPack pack;
+            LauncherPatchReport report;
+            std::string error;
+            if (!LoadLauncherPack(pack, error)) {
+                message = L"Встроенный перевод лаунчера недоступен (" + Widen(error) + L").";
+            } else {
+                ok = ApplyOfficialLauncherPatch(launcher, stateDir_, pack,
+                                                [] { return IsProcessRunning(kGameLauncherExe); }, report, message);
+                result->code = report.code;
+            }
+        }
+        result->ok = ok;
+        result->message = message;
+        result->refresh = true;
         if (window_ && window_->hwnd()) {
             if (!PostMessageW(window_->hwnd(), kMsgJobDone, 0, reinterpret_cast<LPARAM>(result))) delete result;
         } else {

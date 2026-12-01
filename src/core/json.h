@@ -38,6 +38,7 @@ public:
     const std::vector<Json>& items() const { return array_; }
     const std::vector<std::pair<std::string, Json>>& members() const { return object_; }
     const Json* Find(std::string_view key) const;
+    Json* Find(std::string_view key) { return const_cast<Json*>(static_cast<const Json*>(this)->Find(key)); }
 
     void Push(Json v) { array_.push_back(std::move(v)); }
     void Set(std::string key, Json v);
@@ -57,5 +58,8 @@ private:
 // A leading UTF-8 byte order mark is skipped. On failure `error` says what and where.
 bool ParseJson(std::string_view text, Json& out, std::string& error);
 std::string DumpJson(const Json& value);
+// No indentation and no spaces: the asar header is a machine format and a pretty copy of it adds
+// megabytes to every archive.
+std::string DumpJsonCompact(const Json& value);
 
 }  // namespace blueward
