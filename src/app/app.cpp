@@ -125,7 +125,9 @@ void App::RefreshState() {
     view_.hasGame = !config_.gamePath.empty() && IsGameDir(config_.gamePath);
     view_.gamePath = config_.gamePath;
     view_.gameVersion = view_.hasGame ? ReadGameVersion(config_.gamePath) : std::wstring();
-    const std::wstring revision = view_.hasGame ? LocalResourceRevision(config_.gamePath) : std::wstring();
+    const RevisionInfo local =
+        view_.hasGame ? DetectLocalRevision(config_.gamePath) : RevisionInfo{};
+    const std::wstring revision = local.valid ? local.revision : std::wstring();
     if (revision != view_.resourceRevision) {
         view_.feedChecked = false;
         view_.feedChecking = false;
@@ -135,6 +137,9 @@ void App::RefreshState() {
         view_.latestPatch.clear();
     }
     view_.resourceRevision = revision;
+    // An unreadable tree keeps the generic "revision unknown" text; a readable tree with no delta
+    // manifest is a client that has not downloaded its resources yet.
+    view_.resourcesDownloaded = !local.valid || local.resourcesDownloaded;
     std::string installed;
     std::wstring installedAt;
     view_.installed = InstalledVersion(stateDir_, installed, &installedAt);
@@ -262,7 +267,7 @@ void App::TakeCheckResult() {
             view_.requiredRevision.clear();
             view_.latestPatch.clear();
             view_.updateAvailable = false;
-            view_.status = msg::NoPatch(Widen(checkFeed_.localRevision));
+            view_.status = msg::NoPatch(Widen(checkFeed_.localRevision), !view_.resourcesDownloaded);
         }
     } else if (announceCheck_) {
         view_.error = checkError_.empty() ? L"Не удалось проверить обновления." : checkError_;

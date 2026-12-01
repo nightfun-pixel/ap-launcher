@@ -168,7 +168,7 @@ bool ReadFilePrefix(const std::wstring& path, std::size_t limit, std::string& ou
 // strings. Package and revision repeat the file name, so a renamed or rewritten file is not
 // trusted as a revision source. The body is not parsed: the client's serializer differs from stock
 // YooAsset after the note, which is why only the header is checked here.
-bool ManifestHeaderMatches(const std::wstring& path, const ReleaseFile& parsed) {
+bool ReadManifestHeader(const std::wstring& path, std::wstring& package, std::wstring& revision) {
     std::string head;
     if (!ReadFilePrefix(path, 512, head)) return false;
     if (head.size() < 4 || head[0] != 'O' || head[1] != 'O' || head[2] != 'Y' || head[3] != '\0') return false;
@@ -183,23 +183,34 @@ bool ManifestHeaderMatches(const std::wstring& path, const ReleaseFile& parsed) 
         at += length;
         return true;
     };
-    std::string version, pipeline, package, revision, note;
+    std::string version, pipeline;
     if (!readString(version) || version.empty()) return false;
     // Shape, not a pinned value: a YooAsset bump must not make every manifest unrecognised.
     for (const char c : version)
         if (!((c >= '0' && c <= '9') || c == '.')) return false;
     if (at + 11 > head.size()) return false;
     at += 11;  // three bools, OutputNameStyle, BuildBundleType
-    if (!readString(pipeline) || !readString(package) || !readString(revision) || !readString(note)) return false;
-    return package == Narrow(parsed.package) && revision == Narrow(parsed.revision);
+    std::string headerPackage, headerRevision;
+    if (!readString(pipeline) || !readString(headerPackage) || !readString(headerRevision)) return false;
+    package = Widen(headerPackage);
+    revision = Widen(headerRevision);
+    return true;
 }
 
 // The 32 hex characters beside a manifest are the MD5 of its bytes. Both the shape and the digest
-// are checked, so a leftover or swapped `.hash` cannot promote a half-written manifest. This costs
-// one sequential pass over the package manifests (about 60 MB on the 3283940 tree).
-bool ManifestHashMatches(const std::wstring& bytesPath) {
+// are checked when the sibling exists, so a leftover or swapped `.hash` cannot promote a
+// half-written manifest. A missing `.hash` is not fatal on its own: the manifest header already
+// repeats the package and the revision, and both are checked against the file name. This costs one
+// sequential pass over the package manifests (about 60 MB on the 3283940 tree, 113 MB with the
+// builtin copies).
+std::wstring HashSibling(const std::wstring& bytesPath) {
     std::wstring hashPath = bytesPath;
     hashPath.replace(hashPath.size() - 6, 6, L".hash");
+    return hashPath;
+}
+
+bool ManifestHashMatches(const std::wstring& bytesPath) {
+    const std::wstring hashPath = HashSibling(bytesPath);
     std::string text;
     if (!ReadFileBytes(hashPath, text, 64)) return false;
     while (!text.empty() && (text.back() == '\r' || text.back() == '\n' || text.back() == ' ' || text.back() == '\t')) text.pop_back();
@@ -268,47 +279,111 @@ struct RevisionCandidate {
     RevisionSource source = RevisionSource::None;
 };
 
-// Returns false on a malformed candidate, so the caller can refuse the whole tree.
-bool BuiltinCandidates(const std::wstring& root, std::vector<RevisionCandidate>& out) {
+// A file whose name claims a revision but whose content fails a check. It is skipped, but the
+// revision its name (and, for a manifest, its header) asserts is kept: a rejected file that could
+// outrank the winner means the tree is not trustworthy, and the whole result is refused rather
+// than reporting a stale revision.
+struct RejectedCandidate {
+    std::wstring claim;
+    std::wstring path;
+};
+
+struct RootScan {
+    std::vector<RevisionCandidate> candidates;
+    std::vector<RejectedCandidate> rejected;
+    bool deltaManifestSeen = false;
+};
+
+// The larger of two numeric claims; an unreadable claim never wins over a readable one.
+std::wstring HigherClaim(const std::wstring& a, const std::wstring& b) {
+    if (a.empty()) return b;
+    if (b.empty()) return a;
+    return CompareRevision(b, a) > 0 ? b : a;
+}
+
+// One tree, every package. `markers` is true for the builtin tree, whose `0release_*.version`
+// files name the revision the client was installed with; both trees carry `0release_*.bytes`
+// manifests, in the package folder and in its ManifestFiles subfolder. A package may hold several
+// manifests: the game writes the new one beside the previous revision and only deletes it later,
+// which is what the 3283940 and 3299062 updates did. A package may also exist in one tree only.
+bool ScanRoot(const std::wstring& root, RevisionSource source, bool markers, RootScan& scan) {
     if (!DirExists(root)) return true;
     for (const std::wstring& package : PackageDirs(root)) {
         const std::wstring dir = root + L"\\" + package;
-        const std::vector<std::wstring> files = FilesWithPattern(dir, L"0release_*.version");
-        if (files.empty()) continue;
-        if (files.size() != 1) return false;
-        ReleaseFile parsed;
-        if (!ParseReleaseFile(BaseName(files[0]), L".version", parsed) || parsed.package != package) return false;
-        std::wstring content;
-        if (!ReadRevisionContent(files[0], content) || content != parsed.revision) return false;
-        out.push_back({parsed.revision, package, RevisionSource::Builtin});
-    }
-    return true;
-}
-
-// A package may keep several manifests: the game writes the new one beside the previous revision
-// and only deletes it later, which is what the 3283940 update did in raw_base_package. The highest
-// valid revision wins. A file that fails its name, `.hash` or header check still refuses the whole
-// tree, so a half-written manifest can never promote a made-up revision.
-bool DeltaCandidates(const std::wstring& root, std::vector<RevisionCandidate>& out) {
-    if (!DirExists(root)) return true;
-    for (const std::wstring& package : PackageDirs(root)) {
-        const std::wstring dir = root + L"\\" + package + L"\\ManifestFiles";
-        if (!DirExists(dir)) continue;
-        const std::vector<std::wstring> files = FilesWithPattern(dir, L"0release_*.bytes");
-        if (files.empty()) continue;
-        if (files.size() >= kMaxPackageFiles) return false;  // the scan is capped; refuse rather than guess
-        bool found = false;
-        ReleaseFile best;
-        for (const std::wstring& file : files) {
-            ReleaseFile parsed;
-            if (!ParseReleaseFile(BaseName(file), L".bytes", parsed) || parsed.package != package) return false;
-            if (!ManifestHeaderMatches(file, parsed) || !ManifestHashMatches(file)) return false;
-            if (!found || CompareRevision(parsed.revision, best.revision) > 0) {
-                best = parsed;
-                found = true;
+        if (markers) {
+            const std::vector<std::wstring> files = FilesWithPattern(dir, L"0release_*.version");
+            if (files.size() >= kMaxPackageFiles) return false;  // the scan is capped; refuse rather than guess
+            if (files.size() > 1) {
+                // Two markers in one package: the client is mid-update and neither names the
+                // installed revision on its own. Both claims are kept so a newer one still refuses
+                // the tree.
+                for (const std::wstring& file : files) {
+                    ReleaseFile parsed;
+                    const bool named = ParseReleaseFile(BaseName(file), L".version", parsed);
+                    scan.rejected.push_back({named ? parsed.revision : std::wstring(), file});
+                }
+                LogWarn(L"два маркера ревизии в пакете " + package + L": ревизия не определена однозначно");
+            } else if (!files.empty()) {
+                ReleaseFile parsed;
+                const bool named = ParseReleaseFile(BaseName(files[0]), L".version", parsed);
+                if (!named) {
+                    scan.rejected.push_back({{}, files[0]});
+                } else if (parsed.package != package) {
+                    scan.rejected.push_back({parsed.revision, files[0]});
+                    LogWarn(L"маркер ревизии лежит в чужом пакете: " + BaseName(files[0]));
+                } else {
+                    std::wstring content;
+                    const bool readable = ReadRevisionContent(files[0], content);
+                    if (!readable || content != parsed.revision) {
+                        scan.rejected.push_back({readable ? HigherClaim(parsed.revision, content) : parsed.revision, files[0]});
+                        LogWarn(L"содержимое маркера ревизии не совпадает с именем: " + BaseName(files[0]));
+                    } else {
+                        scan.candidates.push_back({parsed.revision, package, source});
+                    }
+                }
             }
         }
-        if (found) out.push_back({best.revision, package, RevisionSource::Delta});
+        for (const std::wstring& manifestDir : {dir, dir + L"\\ManifestFiles"}) {
+            const std::vector<std::wstring> files = FilesWithPattern(manifestDir, L"0release_*.bytes");
+            if (files.empty()) continue;
+            if (files.size() >= kMaxPackageFiles) return false;
+            for (const std::wstring& file : files) {
+                ReleaseFile parsed;
+                if (!ParseReleaseFile(BaseName(file), L".bytes", parsed)) {
+                    scan.rejected.push_back({{}, file});
+                    LogWarn(L"пропущен манифест с неразобранным именем: " + BaseName(file));
+                    continue;
+                }
+                if (parsed.package != package) {
+                    scan.rejected.push_back({parsed.revision, file});
+                    LogWarn(L"пропущен манифест чужого пакета: " + BaseName(file));
+                    continue;
+                }
+                if (source == RevisionSource::Delta) scan.deltaManifestSeen = true;
+                std::wstring headerPackage, headerRevision;
+                if (!ReadManifestHeader(file, headerPackage, headerRevision)) {
+                    scan.rejected.push_back({parsed.revision, file});
+                    LogWarn(L"пропущен манифест без заголовка YooAsset: " + BaseName(file));
+                    continue;
+                }
+                if (headerPackage != package || headerRevision != parsed.revision) {
+                    const std::wstring claim = HigherClaim(parsed.revision, IsDigits(headerRevision) ? headerRevision : std::wstring());
+                    scan.rejected.push_back({claim, file});
+                    LogWarn(L"заголовок манифеста не совпадает с именем: " + BaseName(file));
+                    continue;
+                }
+                if (FileExists(HashSibling(file))) {
+                    if (!ManifestHashMatches(file)) {
+                        scan.rejected.push_back({parsed.revision, file});
+                        LogWarn(L"не совпадает .hash манифеста: " + BaseName(file));
+                        continue;
+                    }
+                } else {
+                    LogWarn(L"нет .hash рядом с манифестом, ревизия принята по заголовку: " + BaseName(file));
+                }
+                scan.candidates.push_back({parsed.revision, package, source});
+            }
+        }
     }
     return true;
 }
@@ -393,14 +468,14 @@ bool ReadResVersions(const std::wstring& resRoot, std::map<std::wstring, std::ws
 RevisionInfo DetectLocalRevision(const std::wstring& gameDir) {
     RevisionInfo info;
     if (!IsGameDir(gameDir)) return info;
-    std::vector<RevisionCandidate> candidates;
-    if (!BuiltinCandidates(ResRoot(gameDir), candidates)) return info;
-    if (!DeltaCandidates(gameDir + L"\\" + kDataDir + L"\\" + kDeltaResDir, candidates)) return info;
-    if (candidates.empty()) return info;
+    RootScan scan;
+    if (!ScanRoot(ResRoot(gameDir), RevisionSource::Builtin, true, scan)) return info;
+    if (!ScanRoot(gameDir + L"\\" + kDataDir + L"\\" + kDeltaResDir, RevisionSource::Delta, false, scan)) return info;
+    if (scan.candidates.empty()) return info;
 
-    const RevisionCandidate* highest = &candidates.front();
+    const RevisionCandidate* highest = &scan.candidates.front();
     bool highestBuiltin = highest->source == RevisionSource::Builtin;
-    for (const RevisionCandidate& candidate : candidates) {
+    for (const RevisionCandidate& candidate : scan.candidates) {
         const int cmp = CompareRevision(candidate.revision, highest->revision);
         if (cmp > 0) {
             highest = &candidate;
@@ -409,9 +484,17 @@ RevisionInfo DetectLocalRevision(const std::wstring& gameDir) {
             highestBuiltin = true;
         }
     }
+    // A rejected file only matters when it could have won: its own name claims a revision above the
+    // winner, so the installed revision is not knowable and reporting the winner would be a guess.
+    for (const RejectedCandidate& rejected : scan.rejected) {
+        if (rejected.claim.empty() || CompareRevision(rejected.claim, highest->revision) <= 0) continue;
+        LogWarn(L"отклонённый кандидат новее найденной ревизии " + highest->revision + L": " + rejected.path);
+        return info;
+    }
     info.revision = highest->revision;
     info.source = highestBuiltin ? RevisionSource::Builtin : RevisionSource::Delta;
-    for (const RevisionCandidate& candidate : candidates) {
+    info.resourcesDownloaded = scan.deltaManifestSeen;
+    for (const RevisionCandidate& candidate : scan.candidates) {
         if (std::find(info.packages.begin(), info.packages.end(), candidate.package) == info.packages.end())
             info.packages.push_back(candidate.package);
     }

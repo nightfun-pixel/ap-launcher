@@ -33,7 +33,7 @@ UiModel BuildMain(const AppView& view) {
         view.resourceRevision.empty() ? std::wstring(msg::FromUtf8(msg::kUnknown)) : view.resourceRevision;
     model.rows.push_back({L"path", L"Папка игры", view.hasGame ? view.gamePath : L"Не выбрана", true});
     if (view.hasGame) {
-        const std::wstring check = view.noPatch ? msg::NoPatchRow(view.resourceRevision) : L"ресурс " + revisionLabel;
+        const std::wstring check = view.noPatch ? msg::NoPatchRow(view.resourceRevision, !view.resourcesDownloaded) : L"ресурс " + revisionLabel;
         model.rows.push_back({L"text", L"Проверка", check, view.noPatch || view.localState == LocalState::NeedsGameUpdate});
     }
     model.rows.push_back({L"text", L"Перевод",
@@ -91,7 +91,7 @@ UiModel BuildMain(const AppView& view) {
     } else if (view.feedChecking && view.hasGame) {
         model.status = L"Проверка: ресурс " + revisionLabel;
     } else if (view.noPatch && view.hasGame) {
-        model.status = msg::NoPatch(view.resourceRevision);
+        model.status = msg::NoPatch(view.resourceRevision, !view.resourcesDownloaded);
     } else {
         switch (view.localState) {
             case LocalState::NoGame: model.status = msg::FromUtf8(msg::kIdleNoGame); break;

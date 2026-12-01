@@ -135,6 +135,26 @@ void RunPageTests() {
         CHECK(model.status.find(L"3219598") == std::wstring::npos);
     }
     {
+        // A builtin-only tree is "resources not downloaded yet", not "no patch for this revision".
+        blueward::ui::AppView view;
+        view.hasGame = true;
+        view.gameVersion = L"1.0.2";
+        view.resourceRevision = L"3075915";
+        view.resourcesDownloaded = false;
+        view.localState = blueward::LocalState::NeedsGameUpdate;
+        view.canInstall = false;
+        view.feedChecked = true;
+        view.patchAvailable = false;
+        view.noPatch = true;
+        const blueward::ui::UiModel model = blueward::ui::BuildMain(view);
+        CHECK(model.status == blueward::msg::NoPatch(L"3075915", true));
+        CHECK(model.status == blueward::msg::FromUtf8(blueward::msg::kResourcesPending));
+        CHECK(model.status.find(L"не выпущен") == std::wstring::npos);
+        const blueward::ui::UiRow* check = FindRow(model, L"Проверка");
+        CHECK(check != nullptr);
+        CHECK(check && check->value == L"Ресурсы ещё не скачаны");
+    }
+    {
         // T-019: an installed translation -> Installed and an enabled restore button.
         blueward::ui::AppView view;
         view.hasGame = true;

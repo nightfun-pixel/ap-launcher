@@ -21,6 +21,9 @@ struct AppView {
     std::wstring gamePath;
     std::wstring gameVersion;
     std::wstring resourceRevision;
+    // False when the game tree carries no delta manifest: the client has never finished downloading
+    // resources, so the revision shown is the installed base one.
+    bool resourcesDownloaded = true;
     std::wstring requiredRevision;  // patch revision from the feed; empty when no patch exists
     bool feedChecked = false;
     bool feedChecking = false;

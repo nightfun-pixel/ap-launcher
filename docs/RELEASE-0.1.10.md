@@ -79,7 +79,7 @@ launcher simply ignores it. A managed re-install (0.1.9 output on disk) download
 
 | Check | Result |
 | --- | --- |
-| `build.cmd` (clean Release build, then `blueward_tests.exe`) | 1627 checks, 0 failed |
+| `build.cmd` (clean Release build, then `blueward_tests.exe`) | 1686 checks, 0 failed |
 | `ctest --test-dir build --output-on-failure` | `core` passed |
 | Schema-2 parse, unknown codec/frame, delta size bounds, schema-1 strictness | `tests/test_manifest.cpp` |
 | zstd round trip on a frame produced by the zstd 1.5.7 CLI, wrong base/hash/size, truncated and padded frames, 256 MiB window limit | `tests/test_delta.cpp` with `tests/fixtures/delta-*.{bin,zst}` |

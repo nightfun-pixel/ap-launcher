@@ -30,17 +30,23 @@ std::wstring ReadGameVersion(const std::wstring& gameDir);
 
 enum class RevisionSource { None, Builtin, Delta };
 
-// The highest local resource revision and where it came from. Builtin revisions are read from
-// StreamingAssets\.res\<pkg>\0release_<pkg>_<rev>.version; delta revisions from
-// .res\<pkg>\ManifestFiles\0release_<pkg>_<rev>.bytes. A package may hold several delta manifests
-// (the game keeps the superseded one for a while); the highest valid revision wins. Each delta
-// candidate must agree with its file name, its `.hash` sibling (MD5 of the `.bytes`) and the
-// YooAsset header inside the `.bytes`. A malformed candidate makes the whole result invalid rather
-// than silently falling back to an older revision.
+// The highest local resource revision and where it came from. Both trees are scanned, every
+// package in them: the `.version` markers of StreamingAssets\.res\<pkg> and the
+// 0release_<pkg>_<rev>.bytes manifests of \<root>\<pkg> and \<root>\<pkg>\ManifestFiles. A package
+// may hold several manifests (the game keeps the superseded one for a while) and a package may
+// exist in one tree only; the highest valid revision wins regardless of which package carries it.
+// Each candidate must agree with its file name and with the YooAsset header inside the `.bytes`;
+// the `.hash` sibling is checked when present and tolerated when missing. A candidate that fails
+// is skipped unless the revision its name claims could outrank the winner, in which case the whole
+// result is invalid rather than silently falling back to an older revision.
 struct RevisionInfo {
     std::wstring revision;
     RevisionSource source = RevisionSource::None;
     std::vector<std::wstring> packages;
+    // True when the delta tree carries at least one manifest: the client has downloaded resources.
+    // A builtin-only tree means the game has never finished that download, which is not the same
+    // as "no patch for this revision".
+    bool resourcesDownloaded = false;
     bool valid = false;
 };
 

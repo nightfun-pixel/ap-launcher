@@ -77,7 +77,7 @@ SHA-256, каждая запись извлекается и проверяет�
 
 | Проверка | Результат |
 | --- | --- |
-| `build.cmd` (чистая Release-сборка, затем `blueward_tests.exe`) | 1627 проверок, 0 failed |
+| `build.cmd` (чистая Release-сборка, затем `blueward_tests.exe`) | 1686 проверок, 0 failed |
 | `ctest --test-dir build --output-on-failure` | `core` passed |
 | Разбор схемы 2, незнакомый codec/кадр, границы размера дельты, строгость схемы 1 | `tests/test_manifest.cpp` |
 | Круговой тест zstd на кадре из CLI zstd 1.5.7, неверная база/хеш/размер, обрезанный и дополненный кадры, лимит окна 256 МиБ | `tests/test_delta.cpp` с `tests/fixtures/delta-*.{bin,zst}` |

@@ -2,7 +2,7 @@
 
 # Test gaps
 
-The test matrix uses T-001…T-139 case numbers; the delta path adds D-01…D-03. The CTest suite (`build\blueward_tests.exe`, 1627 checks) automates the mechanical part. This page lists what it does not automate, so a green run is not read as full coverage.
+The test matrix uses T-001…T-139 case numbers; the delta path adds D-01…D-03. The CTest suite (`build\blueward_tests.exe`, 1686 checks) automates the mechanical part. This page lists what it does not automate, so a green run is not read as full coverage.
 
 ## Covered headlessly
 
@@ -80,6 +80,7 @@ The repository and its releases are public; anonymous requests for `manifest.jso
 
 ## Real-client gaps
 
+- A clean install whose game has never finished downloading resources carries the builtin `3075915` markers only. The player report of 2026-12-02 (client 1.0.2, in-game `3075915.3299062.3299062.3299062.3299062`, while BLUEWARD 0.1.9 showed `3075915` and `патч не выпущен`) is reproduced by a synthetic tree whose manifests sit in `StreamingAssets\.res\<pkg>\ManifestFiles`: 0.1.9 read `.bytes` from `AzurPromiliaJP_Data\.res` only. Both trees and every package are scanned now, `.hash` is optional when the header matches the file name, and a tree without a single delta manifest gets "resources not downloaded yet, launch the game once" instead of "no patch". Verified on synthetic trees and on the local game (delta `3299062`); the player's own tree is not available, so its exact layout is unconfirmed.
 - The local game has builtin `3075915` plus delta `3273853`; detection reports `3273853`. `manifest-3273853.json` and `patch-3273853` are published; the in-game install and restore are not yet accepted.
 - No schema-2 document or delta archive is published yet. The delta path has only run against the committed zstd fixture and synthetic trees; the measured 71 MB delta set has not been downloaded by the launcher.
 - The real 233,942,380-byte archive, GitHub redirect chain and Range support (T-048, T-055, T-076) have not been exercised; only loopback equivalents have.

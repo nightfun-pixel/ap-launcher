@@ -17,6 +17,8 @@ inline constexpr const char* kIdleNoGame = "Игра не найдена";
 inline constexpr const char* kIdleInstalled = "Перевод установлен";
 inline constexpr const char* kRevisionUnknown = "Ревизия ресурсов не определена — запустите игру и пройдите загрузку на первом экране.";
 inline constexpr const char* kNeedsGameUpdate = "Ревизия ресурсов не определена — пройдите загрузку на первом экране";
+inline constexpr const char* kResourcesPending =
+    "Ресурсы игры ещё не скачаны. Запустите игру один раз и дождитесь окончания загрузки на первом экране — файлы не изменены.";
 inline constexpr const char* kDeltaNeedsFull =
     "На диске установлен предыдущий перевод — для обновления нужен полный архив. Повторите проверку обновлений.";
 inline constexpr const char* kChecking = "Проверяем обновления…";
@@ -91,10 +93,15 @@ inline std::wstring RevisionUpdate(const std::wstring& revision) {
     return L"Сначала обновите игру до " + revision +
            L" — запустите игру и пройдите загрузку на первом экране. Файлы не изменены.";
 }
-inline std::wstring NoPatch(const std::wstring& revision) {
+// `resourcesPending`: the client has never downloaded resources, so the local revision is the
+// installed base and there is nothing to match yet. That is a different instruction from "no patch
+// for this revision".
+inline std::wstring NoPatch(const std::wstring& revision, bool resourcesPending = false) {
+    if (resourcesPending) return FromUtf8(kResourcesPending);
     return revision.empty() ? L"Патч для этой ревизии ещё не выпущен" : L"Патч для ревизии " + revision + L" ещё не выпущен";
 }
-inline std::wstring NoPatchRow(const std::wstring& revision) {
+inline std::wstring NoPatchRow(const std::wstring& revision, bool resourcesPending = false) {
+    if (resourcesPending) return L"Ресурсы ещё не скачаны";
     return revision.empty() ? L"Патч не выпущен" : L"Патч не выпущен для " + revision;
 }
 

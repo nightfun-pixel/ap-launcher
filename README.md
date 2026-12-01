@@ -97,12 +97,12 @@ The local revision is the highest numeric revision found in either place:
 
 | Source | Path |
 | --- | --- |
-| builtin | `AzurPromiliaJP_Data\StreamingAssets\.res\<pkg>\0release_<pkg>_<rev>.version` |
-| delta | `AzurPromiliaJP_Data\.res\<pkg>\ManifestFiles\0release_<pkg>_<rev>.bytes` |
+| builtin marker | `AzurPromiliaJP_Data\StreamingAssets\.res\<pkg>\0release_<pkg>_<rev>.version` |
+| manifest | `<root>\<pkg>\0release_<pkg>_<rev>.bytes`, where `<root>` is `AzurPromiliaJP_Data\StreamingAssets\.res` or `AzurPromiliaJP_Data\.res` |
 
-Each package contributes one candidate: when it holds several delta manifests, the highest valid revision wins. Every delta candidate must agree with its file name, with its `.hash` sibling (the MD5 of the `.bytes`) and with the package and revision strings in the YooAsset header inside the `.bytes`; the manifest body is not parsed. A candidate that fails any of those checks, or a `.version` whose content disagrees with its filename, makes the result invalid rather than silently selecting an older revision. A builtin `3075915` plus a delta `3283940` therefore reports `3283940` from the delta, and a revision reported by both roots goes to the builtin file. `AzurPromiliaJP_Data\.res` is optional. The game folder is still valid when it contains `AzurPromiliaJP.exe` and `AzurPromiliaJP_Data\StreamingAssets\.res`.
+Both trees are scanned, every package in them, and the highest valid revision wins regardless of which package or tree carries it. A package may hold several manifests (the game keeps the superseded one for a while) and may exist in one tree only. Every candidate must agree with its file name and with the package and revision strings in the YooAsset header inside the `.bytes`; the manifest body is not parsed. A `.hash` sibling is verified when present and tolerated when missing, since the header already repeats both numbers. A candidate that fails is skipped with a log line, unless the revision its name claims could outrank the winner: then the result is invalid rather than silently older. A builtin `3075915` plus a delta `3283940` therefore reports `3283940` from the delta, and a revision reported by both roots goes to the builtin file. `AzurPromiliaJP_Data\.res` is optional. The game folder is still valid when it contains `AzurPromiliaJP.exe` and `AzurPromiliaJP_Data\StreamingAssets\.res`.
 
-If the local revision has no manifest, the launcher shows `Патч для ревизии <rev> ещё не выпущен`, disables install, and writes nothing; self-update remains available because the launcher block is independent of the patch block. If a manifest exists, Gate B checks every resolved target in manifest order: size first, then SHA-256, against `before_*`. Any missing, wrong-size or wrong-hash file stops the job with:
+When the delta tree carries no manifest at all, the client has never finished downloading resources: the launcher says so and asks for one game launch, instead of claiming that no patch exists for the builtin revision. If the local revision has no manifest, the launcher otherwise shows `Патч для ревизии <rev> ещё не выпущен`, disables install, and writes nothing; self-update remains available because the launcher block is independent of the patch block. If a manifest exists, Gate B checks every resolved target in manifest order: size first, then SHA-256, against `before_*`. Any missing, wrong-size or wrong-hash file stops the job with:
 
 ```text
 Сначала обновите игру до <rev> — запустите игру и пройдите загрузку на первом экране. Файлы не изменены.
@@ -168,7 +168,7 @@ build.cmd
 & "C:\Program Files\CMake\bin\ctest.exe" --test-dir build --output-on-failure
 ```
 
-Current result: **1627 checks, 0 failed**. CTest name `core`. The suite runs headless, uses only `%TEMP%\blueward-tests-<pid>-<n>`, a loopback HTTP server and a synthetic `AZUPRO_JP` tree; it never opens or writes the real installed game. It covers:
+Current result: **1686 checks, 0 failed**. CTest name `core`. The suite runs headless, uses only `%TEMP%\blueward-tests-<pid>-<n>`, a loopback HTTP server and a synthetic `AZUPRO_JP` tree; it never opens or writes the real installed game. It covers:
 
 | Area | Checks |
 | --- | --- |
