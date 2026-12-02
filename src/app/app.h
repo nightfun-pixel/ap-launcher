@@ -50,6 +50,7 @@ public:
     void RefreshState();
     void StartInstall();
     void StartRestore();
+    void StartRestorePrevious();
     void StartGame();
     void StartSelfUpdate();
     void LauncherAction();

@@ -145,6 +145,7 @@ void App::RefreshState() {
     view_.installed = InstalledVersion(stateDir_, installed, &installedAt);
     view_.installedVersion = Widen(installed);
     view_.installedAt = installedAt;
+    view_.previousAvailable = view_.installed && PreviousAvailable(config_.gamePath, stateDir_);
     view_.launcherVersion = kBluewardVersionW;
     view_.video = config_.video;
     view_.checkUpdates = config_.checkUpdates;
@@ -434,6 +435,41 @@ void App::StartRestore() {
         std::wstring message;
         std::string code;
         const bool ok = RestoreInstall(gameDir, stateDir_, backupsDir_, [] { return GameProcessesRunning(IsProcessRunning); }, message, &code);
+        result->ok = ok;
+        result->code = code;
+        result->message = message;
+        result->refresh = true;
+        if (window_ && window_->hwnd()) {
+            if (!PostMessageW(window_->hwnd(), kMsgJobDone, 0, reinterpret_cast<LPARAM>(result))) delete result;
+        } else {
+            delete result;
+        }
+    });
+    if (window_) window_->Invalidate();
+}
+
+void App::StartRestorePrevious() {
+    if (busy_) return;
+    if (GameProcessesRunning(IsProcessRunning)) {
+        SetError(msg::FromUtf8(IsProcessRunning(kGameLauncherExe) ? msg::kLauncherRunning : msg::kGameRunning));
+        if (window_) window_->Invalidate();
+        return;
+    }
+    if (worker_.joinable()) worker_.join();
+    busy_ = true;
+    cancel_ = false;
+    view_.job = ui::Job::Restoring;
+    view_.status = msg::FromUtf8(msg::kRestoringPrevious);
+    view_.progress = 0.0;
+    ClearError();
+    const std::wstring gameDir = config_.gamePath;
+    worker_ = std::thread([this, gameDir] {
+        auto* result = new JobResult();
+        std::wstring message;
+        std::string code;
+        InstallOptions options;
+        options.gameRunning = [] { return GameProcessesRunning(IsProcessRunning); };
+        const bool ok = RestorePreviousVersion(gameDir, stateDir_, backupsDir_, options, message, &code);
         result->ok = ok;
         result->code = code;
         result->message = message;

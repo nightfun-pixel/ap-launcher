@@ -56,6 +56,9 @@ UiModel BuildMain(const AppView& view) {
 
     const bool busy = IsBusy(view.job);
     const bool gateReady = view.hasGame && view.canInstall && !busy;
+    // The error card carries "Повторить", which re-runs the failed action; an extra rollback button
+    // would push the message and the grid past the card at the default window size.
+    const bool offerPrevious = view.installed && view.previousAvailable && view.error.empty();
     if (view.unfinished && !busy) {
         model.buttons.push_back({L"recover", L"Завершить откат", true, true});
     } else if (busy) {
@@ -66,12 +69,14 @@ UiModel BuildMain(const AppView& view) {
         }
         if (view.installed && !view.updateAvailable) {
             model.buttons.push_back({L"restore", L"Вернуть оригинал", false, !busy});
+            if (offerPrevious) model.buttons.push_back({L"previous", L"Вернуть предыдущую версию", false, !busy});
             model.buttons.push_back({L"install", L"Переустановить перевод", false, gateReady});
         } else {
             const std::wstring installAction = view.updateAvailable ? L"Обновить перевод"
                 : view.installed ? L"Переустановить перевод" : L"Установить перевод";
             model.buttons.push_back({L"install", installAction, true, gateReady});
             model.buttons.push_back({L"restore", L"Вернуть оригинал", false, view.installed && !busy});
+            if (offerPrevious) model.buttons.push_back({L"previous", L"Вернуть предыдущую версию", false, !busy});
         }
         if (view.launcherUpdate) model.buttons.push_back({L"update", L"Обновить BLUEWARD", false, true});
         if (view.launcherFound)
@@ -161,10 +166,11 @@ Layout ComputeLayout(const UiModel& model, float width, float height) {
     layout.contentBottom = y;
 
     const float buttonHeight = 44.0f;
-    if ((!model.error.empty() || (model.buttons.size() == 3 && model.buttons[0].primary)) && model.buttons.size() > 2) {
-        // The error card keeps the primary action on its own full-width row: the label
-        // "Установить / Обновить перевод" does not fit a half column of the 480 px card, and a
-        // clipped primary button hides the only action that moves the user forward.
+    // On the main page the primary action keeps its own full-width row, whatever the number of
+    // secondary actions: "Установить / Обновить перевод" does not fit a half column of the 480 px
+    // card, and a clipped primary button hides the only action that moves the user forward.
+    const bool primaryOnTop = model.page == Page::Main && model.buttons.size() > 2 && model.buttons[0].primary;
+    if ((!model.error.empty() || primaryOnTop) && model.buttons.size() > 2) {
         const float gap = 8.0f;
         const float columnWidth = (cardWidth - 56 - gap) / 2.0f;
         const std::size_t rest = model.buttons.size() - 1;

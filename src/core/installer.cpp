@@ -51,6 +51,13 @@ std::string LowerAscii(std::string value) {
     return value;
 }
 
+bool AllDigits(const std::string& value, std::size_t maxLength) {
+    if (value.empty() || value.size() > maxLength) return false;
+    for (const char c : value)
+        if (c < '0' || c > '9') return false;
+    return true;
+}
+
 std::wstring BaseLower(const std::wstring& path) {
     std::wstring name = BaseName(path);
     for (wchar_t& c : name) c = static_cast<wchar_t>(towlower(c));
@@ -72,12 +79,31 @@ Json FileJson(const ResolvedFile& file, bool journal) {
     if (journal) {
         entry.Set("backup", Json::String(Narrow(file.backupPath)));
         entry.Set("backup_reused", Json::Bool(file.backupReused));
+        entry.Set("backup_indexed", Json::Bool(file.backupIndexed));
         entry.Set("committed", Json::Bool(file.committed));
     } else {
         entry.Set("installed_sha256", Json::String(file.sha256));
         entry.Set("installed_size", Json::Int(static_cast<std::int64_t>(file.size)));
     }
     return entry;
+}
+
+Json PreviousJson(const PreviousVersion& previous) {
+    Json files = Json::Array();
+    for (const PreviousFile& file : previous.files) {
+        Json entry = Json::Object();
+        entry.Set("target", Json::String(file.target));
+        entry.Set("size", Json::Int(static_cast<std::int64_t>(file.size)));
+        entry.Set("sha256", Json::String(file.sha256));
+        entry.Set("attributes", Json::Int(static_cast<std::int64_t>(file.attributes)));
+        files.Push(std::move(entry));
+    }
+    Json document = Json::Object();
+    document.Set("version", Json::String(previous.version));
+    document.Set("revision", Json::String(previous.revision));
+    document.Set("snapshot_dir", Json::String(previous.snapshotRel));
+    document.Set("files", std::move(files));
+    return document;
 }
 
 Json StateJson(const InstallState& state) {
@@ -93,6 +119,7 @@ Json StateJson(const InstallState& state) {
     document.Set("manifest_sha256", Json::String(state.manifestSha256));
     document.Set("installed_at", Json::String(state.installedAt));
     document.Set("files", std::move(files));
+    if (state.previous.present) document.Set("previous", PreviousJson(state.previous));
     return document;
 }
 
@@ -158,14 +185,58 @@ bool ParseFileEntry(const Json& entry, bool journal, const std::wstring& stateRo
     }
     if (journal) {
         const Json* reused = entry.Find("backup_reused");
+        const Json* indexed = entry.Find("backup_indexed");
         const Json* committed = entry.Find("committed");
         file.backupReused = reused && reused->type() == Json::Type::Bool && reused->asBool();
+        file.backupIndexed = !(indexed && indexed->type() == Json::Type::Bool) || indexed->asBool();
         file.committed = committed && committed->type() == Json::Type::Bool && committed->asBool();
     }
     if (file.beforeSize == 0 || file.size == 0 || !IsSha256Hex(file.beforeSha256) || !IsSha256Hex(file.sha256)) {
         error = "a state entry has an invalid identity";
         return false;
     }
+    return true;
+}
+
+// Lenient by design: a damaged `previous` block only hides the rollback action. It must never stop
+// restore-to-vanilla, and the restore transaction re-validates every path and hash anyway.
+bool ParsePrevious(const Json& node, const std::wstring& stateRoot, PreviousVersion& previous) {
+    previous = {};
+    if (!node.isObject()) return false;
+    const Json* version = node.Find("version");
+    const Json* revision = node.Find("revision");
+    const Json* dir = node.Find("snapshot_dir");
+    const Json* files = node.Find("files");
+    if (!version || !version->isString() || !revision || !revision->isString() || !dir || !dir->isString() || !files ||
+        !files->isArray() || files->items().empty())
+        return false;
+    PreviousVersion parsed;
+    parsed.version = version->asString();
+    parsed.revision = revision->asString();
+    parsed.snapshotRel = dir->asString();
+    if (parsed.version.empty() || !AllDigits(parsed.revision, 12)) return false;
+    std::wstring dirPath;
+    std::string pathError;
+    if (!ResolveSnapshotDir(stateRoot, parsed.snapshotRel, dirPath, pathError)) return false;
+    for (const Json& entry : files->items()) {
+        if (!entry.isObject()) return false;
+        const Json* target = entry.Find("target");
+        const Json* hash = entry.Find("sha256");
+        const Json* size = entry.Find("size");
+        if (!target || !target->isString() || !hash || !hash->isString() || !size || !size->isInteger()) return false;
+        std::string why;
+        if (!IsAllowedPatchTarget(target->asString(), why)) return false;
+        PreviousFile file;
+        file.target = target->asString();
+        file.sha256 = hash->asString();
+        file.size = static_cast<std::uint64_t>(size->asInt());
+        const Json* attributes = entry.Find("attributes");
+        file.attributes = attributes && attributes->isInteger() ? static_cast<DWORD>(attributes->asInt()) : FILE_ATTRIBUTE_NORMAL;
+        if (file.size == 0 || !IsSha256Hex(file.sha256)) return false;
+        parsed.files.push_back(std::move(file));
+    }
+    parsed.present = true;
+    previous = std::move(parsed);
     return true;
 }
 
@@ -219,6 +290,8 @@ bool ReadStateFile(const std::wstring& path, InstallState& state, std::string& s
         if (!ParseFileEntry(entry, journal, stateRoot, state.resourceRevision, file, error)) return false;
         state.files.push_back(std::move(file));
     }
+    const Json* previous = document.Find("previous");
+    if (!journal && previous) ParsePrevious(*previous, stateRoot, state.previous);
     return true;
 }
 
@@ -381,6 +454,130 @@ bool BackupMatches(const std::wstring& path, std::uint64_t size, const std::stri
     return FileExists(path) && FileSize(path) == size && Sha256File(path, hash) && hash == sha256;
 }
 
+bool SnapshotFileFor(const std::wstring& stateRoot, const std::string& snapshotRel, const std::string& target, std::wstring& out) {
+    std::string basename, error;
+    std::wstring dir;
+    if (!BackupBasename(target, basename, error) || !ResolveSnapshotDir(stateRoot, snapshotRel, dir, error)) return false;
+    out = dir + L"\\" + Widen(basename);
+    return true;
+}
+
+struct SnapshotItem {
+    std::wstring source;
+    std::string target;
+    std::string sha256;
+    std::uint64_t size = 0;
+    DWORD attributes = FILE_ATTRIBUTE_NORMAL;
+};
+
+enum class SnapshotOutcome { Ok, Mismatch, Failed };
+
+// Copies the current targets into <state>\originals\prev\<version>\ and verifies every copy. A
+// mismatch means the tree is not the recorded install; the caller carries the older snapshot
+// forward and installs without a new one instead of refusing.
+SnapshotOutcome WriteSnapshot(const std::wstring& stateRoot, const std::string& version, const std::string& revision,
+                              const std::vector<SnapshotItem>& items, PreviousVersion& previous, std::wstring& failing,
+                              std::string& error) {
+    previous = {};
+    failing.clear();
+    error.clear();
+    std::string relative;
+    std::wstring dir;
+    if (!SnapshotDirRelative(version, relative, error) || !ResolveSnapshotDir(stateRoot, relative, dir, error)) {
+        return SnapshotOutcome::Failed;
+    }
+    if (!DeleteTree(dir) || !MakeDirs(dir)) {
+        error = "cannot create the snapshot folder";
+        return SnapshotOutcome::Failed;
+    }
+    PreviousVersion built;
+    built.version = version;
+    built.revision = revision;
+    built.snapshotRel = relative;
+    for (const SnapshotItem& item : items) {
+        std::wstring path;
+        if (!SnapshotFileFor(stateRoot, relative, item.target, path)) {
+            error = "the target has no usable basename";
+            DeleteTree(dir);
+            return SnapshotOutcome::Failed;
+        }
+        std::string copyError;
+        if (!CopyFileAtomic(item.source, path, copyError)) {
+            error = copyError;
+            failing = BaseName(item.source);
+            DeleteTree(dir);
+            return SnapshotOutcome::Failed;
+        }
+        std::string hash;
+        if (FileSize(path) != item.size || !Sha256File(path, hash) || hash != item.sha256) {
+            failing = BaseName(item.source);
+            DeleteTree(dir);
+            return SnapshotOutcome::Mismatch;
+        }
+        PreviousFile file;
+        file.target = item.target;
+        file.sha256 = item.sha256;
+        file.size = item.size;
+        file.attributes = item.attributes;
+        built.files.push_back(std::move(file));
+    }
+    built.present = true;
+    previous = std::move(built);
+    return SnapshotOutcome::Ok;
+}
+
+// Keeps the named version folders and removes every other snapshot.
+void PruneSnapshots(const std::wstring& stateRoot, const std::vector<std::wstring>& keep) {
+    const std::wstring root = PreviousRoot(stateRoot);
+    if (!DirExists(root)) return;
+    WIN32_FIND_DATAW data{};
+    HANDLE find = FindFirstFileW((root + L"\\*").c_str(), &data);
+    if (find == INVALID_HANDLE_VALUE) return;
+    do {
+        const std::wstring name = data.cFileName;
+        if (name == L"." || name == L"..") continue;
+        const std::wstring path = root + L"\\" + name;
+        if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+            RemoveFile(path);
+            continue;
+        }
+        bool kept = false;
+        for (const std::wstring& version : keep)
+            if (_wcsicmp(name.c_str(), version.c_str()) == 0) kept = true;
+        if (!kept) DeleteTree(path);
+    } while (FindNextFileW(find, &data));
+    FindClose(find);
+}
+
+// Removes the snapshot folder this attempt created unless the attempt committed.
+class SnapshotGuard {
+public:
+    explicit SnapshotGuard(std::wstring dir) : dir_(std::move(dir)) {}
+    SnapshotGuard(const SnapshotGuard&) = delete;
+    SnapshotGuard& operator=(const SnapshotGuard&) = delete;
+    ~SnapshotGuard() {
+        if (!keep_ && !dir_.empty()) DeleteTree(dir_);
+    }
+    void Keep() { keep_ = true; }
+
+private:
+    std::wstring dir_;
+    bool keep_ = false;
+};
+
+const PreviousFile* FindPreviousFile(const std::vector<PreviousFile>& files, const std::string& target) {
+    for (const PreviousFile& file : files)
+        if (_stricmp(file.target.c_str(), target.c_str()) == 0) return &file;
+    return nullptr;
+}
+
+bool SameTargetSet(const std::vector<ResolvedFile>& current, const std::vector<PreviousFile>& previous) {
+    if (current.size() != previous.size()) return false;
+    for (const ResolvedFile& file : current)
+        if (!FindPreviousFile(previous, file.target)) return false;
+    return true;
+}
+
 bool UnderDir(const std::wstring& dir, const std::wstring& path) {
     std::wstring root = FullPath(dir), child = FullPath(path);
     for (wchar_t& c : root) c = static_cast<wchar_t>(towlower(c));
@@ -412,7 +609,9 @@ bool Rollback(const InstallState& state, const std::wstring& stateRoot, const st
         }
         if (file.attributes != INVALID_FILE_ATTRIBUTES) SetFileAttributesW(file.targetPath.c_str(), file.attributes);
         RemoveFile(file.backupPath);
-        restored.push_back(file.target);
+        // Only vanilla originals are listed in originals\index.json; a previous-version snapshot is
+        // not, so a rollback of that transaction must leave the index alone.
+        if (file.backupIndexed) restored.push_back(file.target);
         RemoveFile(file.targetPath + L".blueward-new");
     }
     if (!restored.empty()) {
@@ -743,18 +942,28 @@ bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const st
         return fail(revisionCode.c_str(), localMessage);
     }
 
+    InstallState existing;
+    bool haveExisting = false;
     if (HasInstallState(stateRoot)) {
-        InstallState existing;
-        std::string status, error;
-        if (ReadStateFile(InstallStatePath(stateRoot), existing, status, error, stateRoot) && IsSamePath(existing.gameRoot, plan.gameDir) &&
-            CheckAfter(plan)) {
-            report.alreadyCurrent = true;
-            report.installed = static_cast<int>(plan.files.size());
-            message = msg::FromUtf8(msg::kAlreadyInstalled);
-            phase(InstallPhase::Done);
-            return true;
+        std::string status, readError;
+        if (ReadStateFile(InstallStatePath(stateRoot), existing, status, readError, stateRoot) &&
+            IsSamePath(existing.gameRoot, plan.gameDir)) {
+            haveExisting = true;
+            if (CheckAfter(plan)) {
+                report.alreadyCurrent = true;
+                report.installed = static_cast<int>(plan.files.size());
+                message = msg::FromUtf8(msg::kAlreadyInstalled);
+                phase(InstallPhase::Done);
+                return true;
+            }
         }
     }
+    // Installing over a different translation version keeps the one being replaced: its files are
+    // copied to originals\prev\<version>\ before the journal and before the first game write.
+    std::string snapshotRel, snapshotError;
+    const bool snapshotPlanned = haveExisting && !existing.patchVersion.empty() &&
+                                 existing.patchVersion != plan.patchVersion &&
+                                 SnapshotDirRelative(existing.patchVersion, snapshotRel, snapshotError);
 
     auto failsRunning = [&](std::wstring& text, std::string& code) {
         if (options.gameRunning) {
@@ -792,11 +1001,13 @@ bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const st
 
     std::uint64_t payloadSum = 0;
     for (const ResolvedFile& file : plan.files) payloadSum += file.size;
+    const std::uint64_t snapshotCost = snapshotPlanned ? payloadSum : 0;
     if (!EnoughSpace(plan.gameDir, payloadSum + kHeadroom) ||
-        (!IsSamePath(stateRoot, plan.gameDir) && !EnoughSpace(stateRoot, plan.zipSize + payloadSum + kHeadroom)))
+        (!IsSamePath(stateRoot, plan.gameDir) && !EnoughSpace(stateRoot, plan.zipSize + payloadSum + snapshotCost + kHeadroom)))
         return fail("E_DISK_SPACE", L"Недостаточно места на диске: нужно " +
                                       std::to_wstring((payloadSum + kHeadroom) >> 20) + L" МиБ для файлов игры и " +
-                                      std::to_wstring((plan.zipSize + payloadSum + kHeadroom) >> 20) + L" МиБ для состояния.");
+                                      std::to_wstring((plan.zipSize + payloadSum + snapshotCost + kHeadroom) >> 20) +
+                                      L" МиБ для состояния.");
 
     GameLock gameLock;
     std::string lockError;
@@ -847,6 +1058,51 @@ bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const st
     }
 
     phase(InstallPhase::Installing);
+    PreviousVersion previous;
+    if (haveExisting) previous = existing.previous;
+    const std::wstring carriedSnapshot = previous.present ? Widen(previous.version) : std::wstring();
+    std::wstring snapshotDir;
+    bool snapshotCreated = false;
+    if (snapshotPlanned) {
+        std::vector<SnapshotItem> items;
+        bool complete = true;
+        for (const ResolvedFile& file : plan.files) {
+            const ResolvedFile* entry = nullptr;
+            for (const ResolvedFile& candidate : existing.files)
+                if (_stricmp(candidate.target.c_str(), file.target.c_str()) == 0) entry = &candidate;
+            if (!entry || entry->size == 0 || !IsSha256Hex(entry->sha256)) {
+                complete = false;
+                break;
+            }
+            SnapshotItem item;
+            item.source = file.targetPath;
+            item.target = file.target;
+            item.sha256 = entry->sha256;
+            item.size = entry->size;
+            item.attributes = entry->attributes;
+            items.push_back(std::move(item));
+        }
+        if (complete && items.size() == existing.files.size() &&
+            ResolveSnapshotDir(stateRoot, snapshotRel, snapshotDir, snapshotError)) {
+            PreviousVersion built;
+            std::wstring failing;
+            const SnapshotOutcome outcome =
+                WriteSnapshot(stateRoot, existing.patchVersion, existing.resourceRevision, items, built, failing, snapshotError);
+            if (outcome == SnapshotOutcome::Ok) {
+                previous = std::move(built);
+                snapshotCreated = true;
+                LogInfo(L"снимок предыдущего перевода создан: " + Widen(existing.patchVersion));
+            } else if (outcome == SnapshotOutcome::Mismatch) {
+                LogWarn(L"снимок предыдущего перевода не создан, файл не совпадает: " + failing);
+            } else {
+                return fail("E_PREVIOUS_CREATE",
+                            L"Не удалось сохранить текущую версию перевода: " + Widen(snapshotError) + L". Файлы не изменены.");
+            }
+        } else {
+            LogWarn(L"снимок предыдущего перевода не создан: дерево не совпадает с install.json");
+        }
+    }
+    SnapshotGuard snapshotGuard(snapshotCreated ? snapshotDir : std::wstring());
     InstallState state;
     state.gameRoot = plan.gameDir;
     state.patchVersion = plan.patchVersion;
@@ -855,6 +1111,7 @@ bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const st
     state.manifestSha256 = plan.manifestSha256;
     state.installedAt = IsoTimestamp();
     state.files = plan.files;
+    state.previous = previous;
     for (ResolvedFile& file : state.files) {
         std::string slotError;
         if (!OriginalsPath(stateRoot, plan.resourceRevision, file.target, file.backupPath, slotError) ||
@@ -990,6 +1247,14 @@ bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const st
     DeleteTree(journalDir);
     DeleteTree(stagingDir);
     RemoveFile(zipPath);
+    snapshotGuard.Keep();
+    {
+        std::vector<std::wstring> keep;
+        if (state.previous.present) keep.push_back(Widen(state.previous.version));
+        if (!carriedSnapshot.empty() && (keep.empty() || _wcsicmp(keep[0].c_str(), carriedSnapshot.c_str()) != 0))
+            keep.push_back(carriedSnapshot);
+        PruneSnapshots(stateRoot, keep);
+    }
     report.installed = static_cast<int>(state.files.size());
     message = msg::FromUtf8(msg::kDone);
     LogInfo(L"перевод установлен: " + Widen(plan.patchVersion) + L", файлов: " + std::to_wstring(report.installed));
@@ -1125,6 +1390,263 @@ bool RestoreInstall(const std::wstring& gameDir, const std::wstring& stateRoot, 
     message = msg::FromUtf8(msg::kRestored);
     LogInfo(L"оригинал возвращён, патч: " + Widen(state.patchVersion));
     (void)backupsRoot;
+    return true;
+}
+
+bool PreviousAvailable(const std::wstring& gameDir, const std::wstring& stateRoot, std::string* version) {
+    if (version) version->clear();
+    if (!HasInstallState(stateRoot)) return false;
+    InstallState state;
+    std::string status, error;
+    if (!ReadStateFile(InstallStatePath(stateRoot), state, status, error, stateRoot)) return false;
+    if (!IsSamePath(state.gameRoot, gameDir)) return false;
+    if (!state.previous.present || state.previous.version.empty() || state.previous.version == state.patchVersion) return false;
+    if (state.previous.revision != state.resourceRevision) return false;
+    if (!SameTargetSet(state.files, state.previous.files)) return false;
+    std::wstring dir;
+    if (!ResolveSnapshotDir(stateRoot, state.previous.snapshotRel, dir, error)) return false;
+    for (const PreviousFile& file : state.previous.files) {
+        std::wstring path;
+        if (!SnapshotFileFor(stateRoot, state.previous.snapshotRel, file.target, path)) return false;
+        if (!FileExists(path) || FileSize(path) != file.size) return false;
+    }
+    if (version) *version = state.previous.version;
+    return true;
+}
+
+bool RestorePreviousVersion(const std::wstring& gameDir, const std::wstring& stateRoot, const std::wstring& backupsRoot,
+                            const InstallOptions& options, std::wstring& message, std::string* code) {
+    message.clear();
+    if (code) code->clear();
+    const RunningProbe running =
+        options.gameRunning ? options.gameRunning : RunningProbe([] { return GameProcessesRunning(IsProcessRunning); });
+    auto fail = [&](const char* text, std::wstring detail) {
+        if (code) *code = text;
+        message = std::move(detail);
+        return false;
+    };
+
+    if (running()) return fail("E_GAME_RUNNING", msg::FromUtf8(msg::kGameRunning));
+    if (!IsGameDir(gameDir)) return fail("E_GAME_INVALID", msg::FromUtf8(msg::kGameInvalid));
+    const std::wstring path = InstallStatePath(stateRoot);
+    if (!FileExists(path)) return fail("E_PREVIOUS_NONE", msg::FromUtf8(msg::kPreviousNone));
+
+    InstallState state;
+    std::string status, readError;
+    if (!ReadStateFile(path, state, status, readError, stateRoot))
+        return fail("E_STATE_READ", L"Состояние установки повреждено: " + Widen(readError));
+    if (!IsSamePath(state.gameRoot, gameDir))
+        return fail("E_PREVIOUS_GAME", L"Сохранённое состояние относится к другой папке игры: " + state.gameRoot);
+    const PreviousVersion target = state.previous;
+    if (!target.present || target.version.empty()) return fail("E_PREVIOUS_NONE", msg::FromUtf8(msg::kPreviousNone));
+    if (target.version == state.patchVersion || target.revision != state.resourceRevision || !SameTargetSet(state.files, target.files))
+        return fail("E_PREVIOUS_TARGET", msg::FromUtf8(msg::kPreviousUnusable));
+
+    std::wstring snapshotRoot;
+    std::string pathError;
+    if (!ResolveSnapshotDir(stateRoot, target.snapshotRel, snapshotRoot, pathError))
+        return fail("E_PREVIOUS_TARGET", msg::FromUtf8(msg::kPreviousUnusable));
+
+    struct Swap {
+        ResolvedFile current;  // the installed identity, and the rollback target
+        PreviousFile previous;
+        std::wstring targetPath, snapshotPath;
+    };
+    std::vector<Swap> swaps;
+    for (const ResolvedFile& file : state.files) {
+        const PreviousFile* match = FindPreviousFile(target.files, file.target);
+        if (!match) return fail("E_PREVIOUS_TARGET", msg::FromUtf8(msg::kPreviousUnusable));
+        std::wstring targetPath;
+        std::string why;
+        if (!SafeJoin(gameDir, file.target, targetPath) || !IsAllowedPatchTarget(file.target, why))
+            return fail("E_PREVIOUS_TARGET", L"Недопустимый путь в состоянии: " + Widen(file.target));
+        std::wstring snapshotPath;
+        if (!SnapshotFileFor(stateRoot, target.snapshotRel, match->target, snapshotPath))
+            return fail("E_PREVIOUS_SNAPSHOT", msg::PreviousSnapshotBroken(BaseName(targetPath)));
+        Swap swap;
+        swap.current = file;
+        swap.current.targetPath = targetPath;
+        swap.previous = *match;
+        swap.targetPath = targetPath;
+        swap.snapshotPath = snapshotPath;
+        swaps.push_back(std::move(swap));
+    }
+
+    // Every snapshot file is verified by size and SHA-256 before the first write.
+    for (const Swap& swap : swaps) {
+        std::string hash;
+        if (!FileExists(swap.snapshotPath) || FileSize(swap.snapshotPath) != swap.previous.size ||
+            !Sha256File(swap.snapshotPath, hash) || hash != swap.previous.sha256)
+            return fail("E_PREVIOUS_SNAPSHOT", msg::PreviousSnapshotBroken(BaseName(swap.targetPath)));
+    }
+    // The tree must still be exactly what install.json recorded, or the two versions would mix and
+    // restore-to-vanilla could no longer describe the result.
+    for (const Swap& swap : swaps) {
+        std::string hash;
+        if (!FileExists(swap.targetPath) || FileSize(swap.targetPath) != swap.current.size ||
+            !Sha256File(swap.targetPath, hash) || hash != swap.current.sha256)
+            return fail("E_PREVIOUS_TARGET", msg::PreviousTargetChanged(BaseName(swap.targetPath)));
+    }
+
+    std::uint64_t payloadSum = 0;
+    for (const Swap& swap : swaps) payloadSum += swap.current.size;
+    if (!IsSamePath(stateRoot, gameDir) && !EnoughSpace(stateRoot, payloadSum + kHeadroom))
+        return fail("E_DISK_SPACE", L"Недостаточно места на диске для снимка текущей версии.");
+
+    GameLock gameLock;
+    std::string lockError;
+    if (!gameLock.Acquire(gameDir, lockError))
+        return fail("E_INSTANCE_BUSY", L"Другая копия BLUEWARD уже работает с файлами игры. Подождите.");
+
+    // The version being left is snapshotted first: it is both the undo source and the new
+    // `previous` once the swap commits.
+    PreviousVersion undo;
+    undo.version = state.patchVersion;
+    undo.revision = state.resourceRevision;
+    std::vector<SnapshotItem> undoSources;
+    for (const Swap& swap : swaps) {
+        SnapshotItem item;
+        item.source = swap.targetPath;
+        item.target = swap.current.target;
+        item.sha256 = swap.current.sha256;
+        item.size = swap.current.size;
+        item.attributes = swap.current.attributes;
+        undoSources.push_back(std::move(item));
+    }
+    std::wstring failing;
+    std::string snapshotError;
+    const SnapshotOutcome outcome =
+        WriteSnapshot(stateRoot, state.patchVersion, state.resourceRevision, undoSources, undo, failing, snapshotError);
+    if (outcome == SnapshotOutcome::Mismatch) return fail("E_PREVIOUS_TARGET", msg::PreviousTargetChanged(failing));
+    if (outcome != SnapshotOutcome::Ok)
+        return fail("E_PREVIOUS_CREATE", L"Не удалось сохранить текущую версию перевода: " + Widen(snapshotError) + L". Файлы не изменены.");
+    std::wstring undoDir;
+    if (!ResolveSnapshotDir(stateRoot, undo.snapshotRel, undoDir, pathError))
+        return fail("E_PREVIOUS_CREATE", msg::FromUtf8(msg::kPreviousUnusable));
+    SnapshotGuard guard(undoDir);
+
+    InstallState journal;
+    journal.gameRoot = gameDir;
+    journal.patchVersion = target.version;
+    journal.gameVersion = state.gameVersion;
+    journal.resourceRevision = target.revision;
+    for (const Swap& swap : swaps) {
+        ResolvedFile entry = swap.current;
+        entry.targetPath = swap.targetPath;
+        // Rollback returns to the version being left, so its identity is the journal's `before_*`,
+        // and its snapshot, not a vanilla original, is the `backup`.
+        entry.beforeSha256 = swap.current.sha256;
+        entry.beforeSize = swap.current.size;
+        entry.sha256 = swap.previous.sha256;
+        entry.size = swap.previous.size;
+        entry.backupRel.clear();
+        entry.backupIndexed = false;
+        entry.committed = false;
+        if (!SnapshotFileFor(stateRoot, undo.snapshotRel, entry.target, entry.backupPath))
+            return fail("E_PREVIOUS_CREATE", L"Недопустимое имя файла для резервной копии: " + BaseName(swap.targetPath) + L".");
+        journal.files.push_back(std::move(entry));
+    }
+
+    const std::wstring journalDir = JournalName(backupsRoot);
+    if (!MakeDirs(journalDir)) return fail("E_STATE_WRITE", L"Не удалось создать папку журнала установки.");
+    std::string writeError;
+    if (!WriteJournal(journalDir, journal, "backing_up", writeError)) {
+        DeleteTree(journalDir);
+        return fail("E_STATE_WRITE", L"Не удалось записать журнал установки: " + Widen(writeError));
+    }
+    WriteJournal(journalDir, journal, "applying", writeError);
+
+    std::wstring failure;
+    std::string failureCode = "E_PREVIOUS_WRITE";
+    for (std::size_t i = 0; i < swaps.size(); ++i) {
+        if (running()) {
+            failure = msg::FromUtf8(msg::kGameRunning);
+            failureCode = "E_GAME_RUNNING";
+            break;
+        }
+        if (options.failCommit && options.failCommit(static_cast<int>(i))) {
+            failure = msg::PreviousWriteFailed(BaseName(swaps[i].targetPath));
+            break;
+        }
+        std::string replaceError;
+        if (!ReplaceWithNew(swaps[i].targetPath, swaps[i].snapshotPath, swaps[i].previous.sha256, swaps[i].previous.attributes, replaceError)) {
+            failure = L"Не удалось вернуть " + BaseName(swaps[i].targetPath) + L": " + Widen(replaceError) + L".";
+            break;
+        }
+        journal.files[i].committed = true;
+        WriteJournal(journalDir, journal, "applying", writeError);
+    }
+    if (failure.empty()) {
+        for (const Swap& swap : swaps) {
+            std::string hash;
+            if (!FileExists(swap.targetPath) || FileSize(swap.targetPath) != swap.previous.size ||
+                !Sha256File(swap.targetPath, hash) || hash != swap.previous.sha256) {
+                failure = L"Файл не прошёл проверку после замены: " + BaseName(swap.targetPath) + L".";
+                break;
+            }
+        }
+    }
+    if (!failure.empty()) {
+        bool complete = false;
+        std::vector<std::wstring> failed;
+        Rollback(journal, stateRoot, journalDir, complete, failed);
+        if (!complete) {
+            guard.Keep();
+            WriteJournal(journalDir, journal, "rollback_failed", writeError);
+            return fail("E_ROLLBACK_INCOMPLETE",
+                        L"Откат выполнен не полностью. Не восстановлены: " + JoinErrors(failed) + L". Журнал: " + journalDir);
+        }
+        return fail(failureCode.c_str(), failure + L" Все изменённые файлы возвращены к текущей версии.");
+    }
+
+    InstallState next;
+    next.gameRoot = gameDir;
+    next.patchVersion = target.version;
+    next.gameVersion = state.gameVersion;
+    next.resourceRevision = target.revision;
+    next.installedAt = IsoTimestamp();
+    for (const Swap& swap : swaps) {
+        ResolvedFile file = swap.current;
+        file.targetPath = swap.targetPath;
+        file.sha256 = swap.previous.sha256;
+        file.size = swap.previous.size;
+        const DWORD attributes = GetFileAttributesW(swap.targetPath.c_str());
+        file.attributes = attributes == INVALID_FILE_ATTRIBUTES ? swap.previous.attributes : attributes;
+        file.committed = false;
+        next.files.push_back(std::move(file));
+    }
+    next.previous.present = true;
+    next.previous.version = state.patchVersion;
+    next.previous.revision = state.resourceRevision;
+    next.previous.snapshotRel = undo.snapshotRel;
+    for (const Swap& swap : swaps) {
+        PreviousFile file;
+        file.target = swap.current.target;
+        file.sha256 = swap.current.sha256;
+        file.size = swap.current.size;
+        file.attributes = swap.current.attributes;
+        next.previous.files.push_back(std::move(file));
+    }
+    if (!WriteState(path, next, writeError)) {
+        bool complete = false;
+        std::vector<std::wstring> failed;
+        Rollback(journal, stateRoot, journalDir, complete, failed);
+        if (!complete) {
+            guard.Keep();
+            WriteJournal(journalDir, journal, "rollback_failed", writeError);
+            return fail("E_ROLLBACK_INCOMPLETE",
+                        L"Откат выполнен не полностью. Не восстановлены: " + JoinErrors(failed) + L". Журнал: " + journalDir);
+        }
+        return fail("E_STATE_WRITE", L"Не удалось записать состояние установки: " + Widen(writeError));
+    }
+    guard.Keep();
+    WriteJournal(journalDir, journal, "committed", writeError);
+    DeleteTree(journalDir);
+    if (_wcsicmp(snapshotRoot.c_str(), undoDir.c_str()) != 0) DeleteTree(snapshotRoot);
+    PruneSnapshots(stateRoot, {Widen(next.previous.version)});
+    LogInfo(L"перевод возвращён к версии " + Widen(next.patchVersion));
+    if (code) code->clear();
+    message = msg::PreviousRestored(Widen(next.patchVersion));
     return true;
 }
 

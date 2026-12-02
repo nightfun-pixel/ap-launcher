@@ -2,6 +2,9 @@
 // Originals live outside the game tree: <state>\originals\<revision>\<basename>.apbak, described by
 // <state>\originals\index.json. The legacy sibling `<target>.apbak` is no longer written; it is only
 // read by the first-run migration and as a restore fallback.
+// The previous translation versions live beside them: <state>\originals\prev\<version>\<basename>,
+// one folder per patch version that was replaced. They are not vanilla originals and carry no
+// `.apbak` suffix, so the two sets can never be confused.
 
 #include <cstdint>
 #include <string>
@@ -16,6 +19,18 @@ inline constexpr int kOriginalsIndexSchema = 1;
 std::wstring BackupPathFor(const std::wstring& target);
 std::wstring OriginalsRoot(const std::wstring& stateRoot);
 std::wstring OriginalsIndexPath(const std::wstring& stateRoot);
+// `<state>\originals\prev`, the parent of every per-version snapshot.
+std::wstring PreviousRoot(const std::wstring& stateRoot);
+
+// The target's file name, validated as a single Windows-safe name.
+bool BackupBasename(const std::string& target, std::string& out, std::string& error);
+// `prev\<version>`: the version is one Windows-safe folder name of at most 64 characters, not
+// `.` or `..`. The snapshot file is that folder plus the target's basename, with no `.apbak`
+// suffix.
+bool SnapshotDirRelative(const std::string& version, std::string& out, std::string& error);
+// Resolve a stored snapshot folder below `originals\`; `..`, a drive letter, a forward slash and a
+// wrong segment count are refused.
+bool ResolveSnapshotDir(const std::wstring& stateRoot, const std::string& relative, std::wstring& out, std::string& error);
 
 // `<revision>\<basename>.apbak`, the relative form stored in install.json and the journal.
 // The revision must be 1..12 digits and the basename must be a single Windows-safe name.

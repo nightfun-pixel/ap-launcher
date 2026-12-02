@@ -35,8 +35,11 @@ inline constexpr const char* kRollingBack = "Откатываем изменен
 inline constexpr const char* kRolledBack = "Установка отменена. Все файлы игры восстановлены.";
 inline constexpr const char* kRollbackFailed = "Откат выполнен не полностью…";
 inline constexpr const char* kRestoring = "Возвращаем оригинальные файлы…";
+inline constexpr const char* kRestoringPrevious = "Возвращаем предыдущую версию перевода…";
 inline constexpr const char* kRestored = "Оригинальные файлы восстановлены.";
 inline constexpr const char* kRestorePartial = "Восстановлены не все файлы…";
+inline constexpr const char* kPreviousNone = "Предыдущая версия перевода не сохранена.";
+inline constexpr const char* kPreviousUnusable = "Снимок предыдущей версии не подходит к установленному переводу. Файлы не изменены.";
 inline constexpr const char* kSelfChecking = "Проверяем обновление BLUEWARD…";
 inline constexpr const char* kSelfDownloading = "Скачиваем BLUEWARD…";
 inline constexpr const char* kSelfVerifying = "Проверяем BLUEWARD…";
@@ -111,6 +114,17 @@ inline std::wstring GateDetailSize(const std::wstring& basename, unsigned long l
 }
 inline std::wstring GateDetailHash(const std::wstring& basename) { return L"Не совпадает SHA-256: " + basename + L"."; }
 inline std::wstring GateDetailChanged(const std::wstring& basename) { return L"Файл изменился во время установки: " + basename + L"."; }
+
+inline std::wstring PreviousSnapshotBroken(const std::wstring& basename) {
+    return L"Снимок предыдущей версии повреждён: " + basename + L". Файлы не изменены.";
+}
+inline std::wstring PreviousTargetChanged(const std::wstring& basename) {
+    return L"Файлы перевода изменились после установки: " + basename + L". Файлы не изменены.";
+}
+inline std::wstring PreviousWriteFailed(const std::wstring& basename) {
+    return L"Не удалось вернуть предыдущую версию: " + basename + L".";
+}
+inline std::wstring PreviousRestored(const std::wstring& version) { return L"Восстановлен перевод " + version + L"."; }
 
 inline std::wstring GameVersion(const std::wstring& manifestVersion, const std::wstring& localVersion) {
     return L"Патч рассчитан на игру " + manifestVersion + L", установлена версия " + localVersion + L". Обновите игру. Файлы не изменены.";

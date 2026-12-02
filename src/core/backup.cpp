@@ -60,6 +60,97 @@ std::wstring OriginalsRoot(const std::wstring& stateRoot) { return stateRoot + L
 
 std::wstring OriginalsIndexPath(const std::wstring& stateRoot) { return OriginalsRoot(stateRoot) + L"\\index.json"; }
 
+std::wstring PreviousRoot(const std::wstring& stateRoot) { return OriginalsRoot(stateRoot) + L"\\prev"; }
+
+bool BackupBasename(const std::string& target, std::string& out, std::string& error) {
+    out.clear();
+    error.clear();
+    const std::size_t slash = target.find_last_of('/');
+    const std::string basename = slash == std::string::npos ? target : target.substr(slash + 1);
+    if (!SafeBasename(basename, error)) return false;
+    out = basename;
+    return true;
+}
+
+namespace {
+
+bool SafeVersion(const std::string& version, std::string& error) {
+    if (version.size() > 64) {
+        error = "the patch version is longer than 64 characters";
+        return false;
+    }
+    return SafeBasename(version, error);
+}
+
+// Splits a stored snapshot folder and validates its shape; returns the segments.
+bool SnapshotSegments(const std::string& relative, std::vector<std::wstring>& segments, std::string& error) {
+    segments.clear();
+    error.clear();
+    if (relative.empty() || relative.size() > 160) {
+        error = "the stored snapshot path is empty or too long";
+        return false;
+    }
+    if (relative.find('/') != std::string::npos) {
+        error = "the stored snapshot path must use backslashes";
+        return false;
+    }
+    const std::wstring wide = Widen(relative);
+    if (wide.front() == L'\\' || (wide.size() > 1 && wide[1] == L':')) {
+        error = "the stored snapshot path must be relative";
+        return false;
+    }
+    std::size_t at = 0;
+    while (at <= wide.size()) {
+        const std::size_t next = wide.find(L'\\', at);
+        std::wstring part = wide.substr(at, next == std::wstring::npos ? std::wstring::npos : next - at);
+        if (part.empty() || part == L"." || part == L"..") {
+            error = "the stored snapshot path must not contain empty, '.' or '..' segments";
+            return false;
+        }
+        if (part.find(L':') != std::wstring::npos) {
+            error = "the stored snapshot path must not contain a drive letter";
+            return false;
+        }
+        segments.push_back(std::move(part));
+        if (next == std::wstring::npos) break;
+        at = next + 1;
+    }
+    if (segments.size() != 2) {
+        error = "the stored snapshot path must have exactly two segments";
+        return false;
+    }
+    if (segments[0] != L"prev") {
+        error = "the stored snapshot path must start with prev";
+        return false;
+    }
+    if (!SafeVersion(Narrow(segments[1]), error)) return false;
+    return true;
+}
+
+std::wstring SnapshotPath(const std::wstring& stateRoot, const std::vector<std::wstring>& segments) {
+    std::wstring path = OriginalsRoot(stateRoot);
+    for (const std::wstring& segment : segments) path += L"\\" + segment;
+    return path;
+}
+
+}  // namespace
+
+bool SnapshotDirRelative(const std::string& version, std::string& out, std::string& error) {
+    out.clear();
+    error.clear();
+    if (!SafeVersion(version, error)) return false;
+    out = "prev\\" + version;
+    return true;
+}
+
+bool ResolveSnapshotDir(const std::wstring& stateRoot, const std::string& relative, std::wstring& out, std::string& error) {
+    out.clear();
+    std::vector<std::wstring> segments;
+    if (!SnapshotSegments(relative, segments, error)) return false;
+    out = SnapshotPath(stateRoot, segments);
+    return true;
+}
+
 bool OriginalsRelative(const std::string& revision, const std::string& target, std::string& out, std::string& error) {
     out.clear();
     error.clear();
@@ -67,9 +158,8 @@ bool OriginalsRelative(const std::string& revision, const std::string& target, s
         error = "the revision is not 1..12 digits";
         return false;
     }
-    const std::size_t slash = target.find_last_of('/');
-    const std::string basename = slash == std::string::npos ? target : target.substr(slash + 1);
-    if (!SafeBasename(basename, error)) return false;
+    std::string basename;
+    if (!BackupBasename(target, basename, error)) return false;
     out = revision + "\\" + basename + ".apbak";
     return true;
 }

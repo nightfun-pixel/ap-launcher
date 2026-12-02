@@ -32,6 +32,9 @@ struct AppView {
     bool installed = false;
     std::wstring installedVersion;
     std::wstring installedAt;
+    // The previous translation version is on disk and can be restored; the rollback action is
+    // shown only when this is true.
+    bool previousAvailable = false;
     bool updateAvailable = false;
     std::wstring latestPatch;
     bool launcherUpdate = false;

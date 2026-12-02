@@ -184,6 +184,7 @@ void LauncherWindow::Activate(const std::wstring& id) {
     else if (id == L"telegram") app_->OpenUrl(Widen(app_->Settings().telegramUrl));
     else if (id == L"install") app_->StartInstall();
     else if (id == L"restore") app_->StartRestore();
+    else if (id == L"previous") app_->StartRestorePrevious();
     else if (id == L"play") app_->StartGame();
     else if (id == L"update") app_->StartSelfUpdate();
     else if (id == L"cancel") app_->CancelJob();
@@ -197,6 +198,7 @@ void LauncherWindow::Activate(const std::wstring& id) {
     else if (id == L"launcher") app_->LauncherAction();
     else if (id == L"retry") {
         if (view.errorCode.find(L"LAUNCHER") != std::wstring::npos) app_->LauncherAction();
+        else if (view.errorCode.find(L"PREVIOUS") != std::wstring::npos) app_->StartRestorePrevious();
         else if (view.errorCode.find(L"RESTORE") != std::wstring::npos) app_->StartRestore();
         else app_->StartInstall();
     } else if (id == L"copy") {

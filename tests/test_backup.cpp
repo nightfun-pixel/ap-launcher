@@ -91,6 +91,31 @@ void RunBackupTests() {
         CHECK(slot == state + L"\\originals\\3283940\\y.r.apbak");
     }
     {
+        // Previous-version snapshots: prev\<version>\<basename>, separate from the vanilla set.
+        const std::wstring state = testutil::Path(L"previous-path");
+        std::wstring path;
+        std::string error;
+        std::string relative;
+        CHECK(blueward::SnapshotDirRelative("2026.11.27-1", relative, error));
+        CHECK(relative == "prev\\2026.11.27-1");
+        CHECK(blueward::ResolveSnapshotDir(state, relative, path, error));
+        CHECK(path == state + L"\\originals\\prev\\2026.11.27-1");
+        CHECK(blueward::PreviousRoot(state) == state + L"\\originals\\prev");
+
+        CHECK(!blueward::SnapshotDirRelative("..", relative, error));
+        CHECK(!blueward::SnapshotDirRelative("2026/11", relative, error));
+        CHECK(!blueward::SnapshotDirRelative("2026.11.27-1.", relative, error));
+        CHECK(!blueward::SnapshotDirRelative(std::string(65, '1'), relative, error));
+        CHECK(!blueward::SnapshotDirRelative("", relative, error));
+        CHECK(!blueward::ResolveSnapshotDir(state, "..\\..\\evil", path, error));
+        CHECK(!blueward::ResolveSnapshotDir(state, "3283940\\2026.11.27-1", path, error));
+        CHECK(!blueward::ResolveSnapshotDir(state, "prev\\..\\evil", path, error));
+        CHECK(!blueward::ResolveSnapshotDir(state, "prev", path, error));
+        CHECK(!blueward::ResolveSnapshotDir(state, "prev\\2026.11.27-1\\y.r", path, error));
+        CHECK(!blueward::ResolveSnapshotDir(state, "prev/2026.11.27-1", path, error));
+        CHECK(!blueward::ResolveSnapshotDir(state, "C:\\prev\\2026.11.27-1", path, error));
+    }
+    {
         // index.json round trip, case-insensitive replacement and removal.
         const std::wstring state = testutil::Path(L"originals-index");
         blueward::OriginalEntry entry;

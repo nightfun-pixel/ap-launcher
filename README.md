@@ -2,7 +2,7 @@
 
 # BLUEWARD
 
-BLUEWARD is a Win32 + Direct2D launcher and patcher for the Japanese PC client of **Azur Promilia 1.0.2**. It replaces 5 to 16 resource files inside the game with a Russian translation archive published in this repository's releases, and puts the original files back on demand. A second button translates the official Yostar launcher itself. It is an unofficial fan tool, not affiliated with Yostar or Manjuu. It uses no account, sends no telemetry, and does not interact with the anti-cheat.
+BLUEWARD is a Win32 + Direct2D launcher and patcher for the Japanese PC client of **Azur Promilia 1.0.2**. It replaces 5 to 16 resource files inside the game with a Russian translation archive published in this repository's releases, puts the original files back on demand, and can return to the translation version it replaced. A second button translates the official Yostar launcher itself. It is an unofficial fan tool, not affiliated with Yostar or Manjuu. It uses no account, sends no telemetry, and does not interact with the anti-cheat.
 
 Product version `0.1.10`; target game `1.0.2`. The resource revision is detected from the installed game, not compiled in: the launcher reads builtin and delta manifests and uses the highest revision it finds.
 
@@ -38,7 +38,7 @@ Toolchain used and verified: MSVC 19.44 (Visual Studio 2022 Build Tools), CMake 
 
 `build.cmd` runs `vswhere`, `vcvars64.bat`, configures CMake/Ninja in `Release` with the static CRT, builds `--clean-first`, runs `build\blueward_tests.exe`, and copies the result to `dist\BLUEWARD.exe`. A bare `cmake --build` outside a `vcvars64` shell fails to find the Windows headers; use the script. The background clip is not in the source tree: `build.cmd` detects its absence and builds the gradient-only variant. To reproduce the official artifact, place the clip at `res/bg/bg-720.mp4` (SHA-256 `3C57F682…C7015B`, 4,128,422 bytes) before building.
 
-The build is warning-free with `/W4 /permissive- /utf-8`. The executable has no `VCRUNTIME140.dll`, `MSVCP140.dll` or `d3dcompiler_*.dll` dependency. Local 0.1.10 build with the clip: 5,408,256 bytes, SHA-256 `3E77B977EBCBBB81C2EE247C09981E2C14D1ED2D31167E2FBFD92405B3174BCE`; a source-only build without the clip is smaller and has a different hash. The release build is clean and its PE timestamp is not reproducible, so the published hash is the one recorded in `docs/RELEASE-0.1.10.md`.
+The build is warning-free with `/W4 /permissive- /utf-8`. The executable has no `VCRUNTIME140.dll`, `MSVCP140.dll` or `d3dcompiler_*.dll` dependency. Local 0.1.10 build with the clip: 5,466,624 bytes, SHA-256 `E7461A7BC0290592DC849D49DE79FFB64EEAD726C633D205FA76379BCA953407`; a source-only build without the clip is smaller and has a different hash. The release build is clean and its PE timestamp is not reproducible, so the published hash is the one recorded in `docs/RELEASE-0.1.10.md`.
 
 ## Run
 
@@ -117,10 +117,10 @@ and exactly one detail: `Не найден файл: <basename>.`, `Не сов�
 3. Open the ZIP (1–16 entries, store/deflate only, no ZIP64, encryption, directories or symlinks, ASCII root names) and extract only the allowlisted source names into `%LOCALAPPDATA%\BLUEWARD\staging\<revision>-<version>-<sha12>\`. An extra validated entry is ignored.
 4. Verify each payload's size, SHA-256 and CRC; a delta entry is verified against `delta.size`/`delta.sha256` instead of the target identity.
 5. Re-check the process gate and Gate B against the current files.
-6. Copy each target once to `%LOCALAPPDATA%\BLUEWARD\originals\<revision>\<basename>.apbak` and record it in `originals\index.json`; an existing original is reused only when it matches `before_*`. Nothing is written inside the game folder.
+6. If the disk holds a different translation version that still matches `install.json`, copy its files to `%LOCALAPPDATA%\BLUEWARD\originals\prev\<version>\<basename>` and keep the identity as `previous`. Then copy each target once to `%LOCALAPPDATA%\BLUEWARD\originals\<revision>\<basename>.apbak` and record it in `originals\index.json`; an existing original is reused only when it matches `before_*`. The vanilla set is never duplicated into the snapshot. Nothing is written inside the game folder.
 7. Write `%LOCALAPPDATA%\BLUEWARD\backups\<YYYYMMDD-HHMMSS>\journal.json` before the first commit; each entry carries `backup_rel`.
 8. Replace each target through `<target>.blueward-new`, flush, hash, `ReplaceFileW` (or `MoveFileExW` fallback), verify the target, restore attributes. A delta entry decodes the frame into `<target>.blueward-new` from the re-hashed base instead of copying a staged payload.
-9. On success write schema-2 `%LOCALAPPDATA%\BLUEWARD\install.json` with `originals_root` and one `backup_rel` per entry, mark the journal `committed`, delete the journal, staging and archive, and keep every original.
+9. On success write schema-2 `%LOCALAPPDATA%\BLUEWARD\install.json` with `originals_root`, one `backup_rel` per entry and the `previous` block, mark the journal `committed`, delete the journal, staging and archive, keep every original, and rotate the snapshot folders.
 
 Any failure after the first commit rolls back every changed target in reverse order from its original, verifies `before_sha256`, restores attributes, removes the originals created by that attempt, prunes their index entries and deletes the journal. If rollback cannot restore a file, the journal is kept with status `rollback_failed` and the UI offers `Завершить откат`.
 
@@ -131,6 +131,23 @@ A second install of the same patch is a no-op with `Уже установлен�
 `Вернуть оригинал` reads `install.json`; it refuses another game root, a running game, or a corrupt state. For each entry it first compares the target with `before_sha256`; a match needs no write. Otherwise it tries `originals\<revision>\<basename>.apbak` first, then a legacy sibling `<target>.apbak`, verifying size and SHA-256 before the atomic copy. A valid sibling is copied into the state folder and recorded as `migrated-sibling`. Originals are kept. All entries restored → `install.json` is deleted and the result is `Оригинальные файлы восстановлены.`. Partial failure → failed entries stay in `install.json`, result `E_RESTORE_PARTIAL` (or `E_RESTORE_NO_ORIGINAL` when only lost originals remain), and a retry handles exactly those entries. A second restore with no state is an informational `E_RESTORE_NONE` no-op.
 
 On the first start, legacy sibling `.apbak` files named by `install.json` are copied into the state folder and indexed; the sibling is never deleted, and the game folder is not written.
+
+## Previous version
+
+Installing a different patch version over an existing translation keeps the version it replaces. Before the journal and before the first game write, its files are copied to `%LOCALAPPDATA%\BLUEWARD\originals\prev\<patch_version>\<basename>` and verified against the identity `install.json` already recorded; the vanilla `originals\<revision>\<basename>.apbak` set is not touched or duplicated. The snapshot is kept only when the whole tree matches the recorded install; otherwise the older snapshot, if any, is carried forward and the install still runs.
+
+`install.json` then carries:
+
+| Key | Meaning |
+| --- | --- |
+| `version` | patch version that was on disk before this install |
+| `revision` | its resource revision |
+| `snapshot_dir` | `prev\<version>`, relative to `originals\` |
+| `files[]` | `target`, `size`, `sha256` and `attributes` of every snapshot file |
+
+`Вернуть предыдущую версию` appears in the idle card only while that block exists, its revision and target list still match the installed state, and every snapshot file is present at its recorded size; an error card keeps `Повторить`, which re-runs the failed action instead. The action re-hashes every snapshot file and every current target before the first write, copies the version being left into its own snapshot, journals the swap exactly like an install (same `<target>.blueward-new`, `ReplaceFileW`, attribute restore and reverse-order rollback), and reports a typed code without writing when a file does not match (`E_PREVIOUS_SNAPSHOT`, `E_PREVIOUS_TARGET`) or the game is running (`E_GAME_RUNNING`). On success it records the restored version and the left version as the new `previous`, so the action can be undone; restoring vanilla still goes through `Вернуть оригинал` and the untouched originals set.
+
+At most two snapshot folders stay on disk, in patch install order: the version just replaced and the version replaced before it. Each is a full copy of the payload set, so for the current five payloads one snapshot costs about 234 MB and two cost about 468 MB on the state drive, plus the 234 MB vanilla set; a successful rollback leaves one snapshot, because the restored version's own folder is deleted and the left version becomes `previous`.
 
 ## Official launcher
 
@@ -168,7 +185,7 @@ build.cmd
 & "C:\Program Files\CMake\bin\ctest.exe" --test-dir build --output-on-failure
 ```
 
-Current result: **1686 checks, 0 failed**. CTest name `core`. The suite runs headless, uses only `%TEMP%\blueward-tests-<pid>-<n>`, a loopback HTTP server and a synthetic `AZUPRO_JP` tree; it never opens or writes the real installed game. It covers:
+Current result: **1894 checks, 0 failed**. CTest name `core`. The suite runs headless, uses only `%TEMP%\blueward-tests-<pid>-<n>`, a loopback HTTP server and a synthetic `AZUPRO_JP` tree; it never opens or writes the real installed game. It covers:
 
 | Area | Checks |
 | --- | --- |
@@ -178,6 +195,7 @@ Current result: **1686 checks, 0 failed**. CTest name `core`. The suite runs hea
 | Delta round trip against a committed zstd frame, base/hash/size failures, truncated and padded frames, 256 MiB window limit | `tests/test_delta.cpp` |
 | ZIP store/deflate, 5/6/7/4/0 entries, traversal, Unicode, directory, symlink, encryption, CRC, ZIP64, truncation, duplicates | `tests/test_zip.cpp` |
 | Target resolution, fallback, ambiguity, revision gate, before gate, managed reinstall, install/rollback/restore, partial restore, delta install and fallback | `tests/test_installer.cpp` |
+| Previous-version snapshot over a managed install, restore round-trip and undo, rotation with three versions, short and same-size corrupted snapshots, running refusal, mid-swap rollback | `tests/test_installer.cpp` |
 | Game detection, normalized paths, version detection, builtin/delta revision detection, process probes | `tests/test_gamepath.cpp` |
 | Latest/fallback manifest selection, v2-first delta selection, 404 latest and 404 fallback no-patch states, 5xx error, independent launcher update | `tests/test_feed.cpp` |
 | Config defaults/round-trip/corrupt rename, Telegram validation, log rotation/format/sanitisation | `tests/test_config.cpp`, `test_log.cpp` |
@@ -209,6 +227,7 @@ The background clip is official promotional media, not a fan asset. It is **not 
 - TLS loopback with self-signed/expired/wrong-host certificates (T-047) and capture-proxy instrumentation (T-052, T-058, T-125) are not automated; WinHTTP keeps validation on by default.
 - Elevation comparison is implemented and the `asInvoker` path is tested; a `requireAdministrator` fixture (T-120) and real UAC runs (T-023, T-119) are manual.
 - Disk-space, per-game mutex contention, `ReplaceFileW` failure injection, ACL preservation, crash-kill recovery and UI responsiveness are not fully automated.
+- The previous-version action is offered on presence and size only; a same-size snapshot corruption is caught by the transaction before the first write, so the click reports it instead of the button hiding. Snapshot creation, rotation and the rollback path have run on synthetic versions only: the live 3273853 tree has no multi-version history yet.
 - The executable is unsigned; SmartScreen will warn on first run.
 - The published 0.1.1 launcher cannot follow GitHub's release-assets redirect and cannot self-update; 0.1.10 must be downloaded manually once. The 0.1.2+ allowlist accepts only the documented `release-assets.githubusercontent.com` host, not a wildcard.
 - The official-launcher button is verified against the real 1.8.1 archive in a temporary folder and a copied launcher, not against a live install in this release. A launcher build other than 1.8.1 fails closed until the pack is rebuilt.

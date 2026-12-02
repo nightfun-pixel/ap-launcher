@@ -67,6 +67,53 @@ struct Fixture {
     }
 };
 
+struct Version {
+    blueward::Manifest manifest;
+    std::wstring zip;
+    std::vector<std::string> after;
+};
+
+// A later schema-1 release over the same targets: new bytes and a new patch version. `before_*`
+// stays the vanilla identity, exactly as a published manifest carries it; the managed gate matches
+// the installed translation through install.json instead.
+bool MakeVersion(const Fixture& fixture, const std::string& version, char fill, Version& out, std::string& error) {
+    out = {};
+    blueward::Manifest manifest = fixture.patch.manifest;
+    manifest.patch.version = version;
+    std::vector<testzip::Item> items;
+    for (std::size_t i = 0; i < manifest.patch.files.size(); ++i) {
+        blueward::PatchFile& file = manifest.patch.files[i];
+        std::string body = "version-" + version + "-" + std::to_string(i) + "-" + std::string(3000 + i * 41, fill);
+        std::string hash;
+        blueward::Sha256String(body, hash);
+        file.sha256 = hash;
+        file.size = body.size();
+        testzip::Item item;
+        item.name = file.source;
+        item.data = body;
+        item.deflate = (i % 2) == 1;
+        items.push_back(std::move(item));
+        out.after.push_back(std::move(body));
+    }
+    out.zip = fixture.root + L"\\patch-" + blueward::Widen(version) + L".zip";
+    if (!testzip::Write(out.zip, items, error)) return false;
+    manifest.patch.size = blueward::FileSize(out.zip);
+    blueward::Sha256File(out.zip, manifest.patch.sha256);
+    out.manifest = manifest;
+    return true;
+}
+
+bool InstallVersion(const Fixture& fixture, Version& version, std::wstring& message, std::string* code = nullptr) {
+    blueward::InstallPlan plan;
+    std::string error;
+    if (!blueward::BuildPlan(version.manifest, fixture.patch.gameDir, plan, error)) return false;
+    blueward::InstallReport report;
+    const bool ok =
+        blueward::ApplyInstall(plan, version.zip, fixture.staging, fixture.state, fixture.backups, Options(), report, message);
+    if (code) *code = report.code;
+    return ok;
+}
+
 std::wstring RevisionMessage(const std::wstring& revision) { return blueward::msg::RevisionUpdate(revision); }
 
 std::size_t IndexEntries(const std::wstring& state) {
@@ -666,5 +713,231 @@ void RunInstallerTests() {
         CHECK(!blueward::SelectFullPatch(plan, error));
         CHECK(plan.errorCode == "E_MANIFEST_SCHEMA");
         CHECK(!error.empty());
+    }
+    {
+        // Item 9: installing over a previous translation snapshots that version into
+        // originals\prev\<version> and records it as `previous`; the vanilla set is not duplicated.
+        Fixture fixture;
+        CHECK_MSG(fixture.Build(L"previous-snapshot"), fixture.error);
+        CHECK(fixture.Install());
+        CHECK(!blueward::PreviousAvailable(fixture.patch.gameDir, fixture.state));
+
+        Version v2;
+        std::string makeError;
+        CHECK_MSG(MakeVersion(fixture, "2026.11.28-1", 'b', v2, makeError), makeError);
+        std::wstring message;
+        std::string code;
+        CHECK_MSG(InstallVersion(fixture, v2, message, &code), blueward::Narrow(message));
+        CHECK(code.empty());
+
+        std::string installed;
+        CHECK(blueward::InstalledVersion(fixture.state, installed));
+        CHECK(installed == "2026.11.28-1");
+        {
+            std::string bytes;
+            blueward::Json document;
+            std::string jsonError;
+            CHECK(blueward::ReadFileBytes(blueward::InstallStatePath(fixture.state), bytes));
+            CHECK(blueward::ParseJson(bytes, document, jsonError));
+            const blueward::Json* previous = document.Find("previous");
+            CHECK(previous && previous->isObject());
+            if (previous && previous->isObject()) {
+                const blueward::Json* version = previous->Find("version");
+                const blueward::Json* revision = previous->Find("revision");
+                const blueward::Json* dir = previous->Find("snapshot_dir");
+                const blueward::Json* files = previous->Find("files");
+                CHECK(version && version->isString() && version->asString() == "2026.11.27-1");
+                CHECK(revision && revision->isString() && revision->asString() == "3219598");
+                CHECK(dir && dir->isString() && dir->asString() == "prev\\2026.11.27-1");
+                CHECK(files && files->isArray() && files->items().size() == 5);
+                if (files && files->isArray() && files->items().size() == 5) {
+                    const blueward::Json* first = files->items()[0].Find("sha256");
+                    const blueward::Json* firstSize = files->items()[0].Find("size");
+                    CHECK(first && first->isString() && first->asString() == testutil::Hash(testgame::AfterBody(0)));
+                    CHECK(firstSize && firstSize->isInteger() &&
+                          static_cast<std::uint64_t>(firstSize->asInt()) == testgame::AfterBody(0).size());
+                }
+            }
+        }
+        const std::wstring snapshot = fixture.state + L"\\originals\\prev\\2026.11.27-1";
+        for (std::size_t i = 0; i < 5; ++i) {
+            const std::wstring file = snapshot + L"\\" + blueward::BaseName(fixture.patch.TargetPath(i));
+            CHECK(testutil::Exists(file));
+            CHECK(testutil::Read(file) == testgame::AfterBody(i));
+            CHECK(testutil::Read(fixture.Slot(i)) == fixture.patch.before[i]);
+            CHECK(testutil::Read(fixture.patch.TargetPath(i)) == v2.after[i]);
+        }
+        CHECK(IndexEntries(fixture.state) == 5);
+        std::string previousVersion;
+        CHECK(blueward::PreviousAvailable(fixture.patch.gameDir, fixture.state, &previousVersion));
+        CHECK(previousVersion == "2026.11.27-1");
+    }
+    {
+        // Item 9: the previous version comes back by hash, the left version becomes the new
+        // `previous` so the action can be undone, and vanilla still restores through its own path.
+        Fixture fixture;
+        CHECK_MSG(fixture.Build(L"previous-restore"), fixture.error);
+        CHECK(fixture.Install());
+        Version v2;
+        std::string makeError;
+        CHECK_MSG(MakeVersion(fixture, "2026.11.28-1", 'b', v2, makeError), makeError);
+        std::wstring message;
+        CHECK_MSG(InstallVersion(fixture, v2, message), blueward::Narrow(message));
+
+        blueward::InstallOptions options = Options();
+        std::string code;
+        message.clear();
+        CHECK_MSG(blueward::RestorePreviousVersion(fixture.patch.gameDir, fixture.state, fixture.backups, options, message, &code),
+                  blueward::Narrow(message));
+        CHECK(code.empty());
+        CHECK(message == blueward::msg::PreviousRestored(L"2026.11.27-1"));
+        for (std::size_t i = 0; i < 5; ++i) CHECK(testutil::Read(fixture.patch.TargetPath(i)) == testgame::AfterBody(i));
+        std::string installed;
+        CHECK(blueward::InstalledVersion(fixture.state, installed));
+        CHECK(installed == "2026.11.27-1");
+        std::string previousVersion;
+        CHECK(blueward::PreviousAvailable(fixture.patch.gameDir, fixture.state, &previousVersion));
+        CHECK(previousVersion == "2026.11.28-1");
+        for (std::size_t i = 0; i < 5; ++i) {
+            const std::wstring file = fixture.state + L"\\originals\\prev\\2026.11.28-1\\" +
+                                      blueward::BaseName(fixture.patch.TargetPath(i));
+            CHECK(testutil::Read(file) == v2.after[i]);
+        }
+
+        // Undo: back to the version that was just left.
+        message.clear();
+        code.clear();
+        CHECK_MSG(blueward::RestorePreviousVersion(fixture.patch.gameDir, fixture.state, fixture.backups, options, message, &code),
+                  blueward::Narrow(message));
+        CHECK(code.empty());
+        CHECK(message == blueward::msg::PreviousRestored(L"2026.11.28-1"));
+        for (std::size_t i = 0; i < 5; ++i) CHECK(testutil::Read(fixture.patch.TargetPath(i)) == v2.after[i]);
+        CHECK(blueward::InstalledVersion(fixture.state, installed));
+        CHECK(installed == "2026.11.28-1");
+
+        // Restoring the vanilla originals is unchanged and still uses the original index.
+        message.clear();
+        code.clear();
+        CHECK_MSG(blueward::RestoreInstall(fixture.patch.gameDir, fixture.state, fixture.backups, [] { return false; }, message, &code),
+                  blueward::Narrow(message));
+        CHECK(code.empty());
+        for (std::size_t i = 0; i < 5; ++i) CHECK(testutil::Read(fixture.patch.TargetPath(i)) == fixture.patch.before[i]);
+        CHECK(IndexEntries(fixture.state) == 5);
+    }
+    {
+        // Item 9: at most two snapshots stay on disk; the third install rotates the oldest out.
+        Fixture fixture;
+        CHECK_MSG(fixture.Build(L"previous-rotation"), fixture.error);
+        CHECK(fixture.Install());
+        const char* versions[] = {"2026.11.28-1", "2026.11.29-1", "2026.11.30-1"};
+        const char fills[] = {'b', 'c', 'd'};
+        for (int index = 0; index < 3; ++index) {
+            Version version;
+            std::string makeError;
+            CHECK_MSG(MakeVersion(fixture, versions[index], fills[index], version, makeError), makeError);
+            std::wstring message;
+            CHECK_MSG(InstallVersion(fixture, version, message), blueward::Narrow(message));
+            // The version installed by this step is the translation that is now on disk.
+            for (std::size_t i = 0; i < 5; ++i) CHECK(testutil::Read(fixture.patch.TargetPath(i)) == version.after[i]);
+        }
+        const std::wstring prev = fixture.state + L"\\originals\\prev";
+        CHECK(blueward::DirExists(prev + L"\\2026.11.29-1"));
+        CHECK(blueward::DirExists(prev + L"\\2026.11.28-1"));
+        CHECK(!blueward::DirExists(prev + L"\\2026.11.27-1"));
+        std::string previousVersion;
+        CHECK(blueward::PreviousAvailable(fixture.patch.gameDir, fixture.state, &previousVersion));
+        CHECK(previousVersion == "2026.11.29-1");
+    }
+    {
+        // Item 9: a short snapshot is not offered; a same-size corruption is refused before the
+        // first write, and the installed version is untouched.
+        Fixture fixture;
+        CHECK_MSG(fixture.Build(L"previous-corrupt"), fixture.error);
+        CHECK(fixture.Install());
+        Version v2;
+        std::string makeError;
+        CHECK_MSG(MakeVersion(fixture, "2026.11.28-1", 'b', v2, makeError), makeError);
+        std::wstring message;
+        CHECK_MSG(InstallVersion(fixture, v2, message), blueward::Narrow(message));
+
+        const std::wstring broken = fixture.state + L"\\originals\\prev\\2026.11.27-1\\" +
+                                    blueward::BaseName(fixture.patch.TargetPath(0));
+        CHECK(testutil::Write(broken, testgame::AfterBody(0).substr(0, 100)));
+        std::string previousVersion;
+        CHECK(!blueward::PreviousAvailable(fixture.patch.gameDir, fixture.state, &previousVersion));
+        CHECK(previousVersion.empty());
+        CHECK(testutil::Write(broken, std::string(testgame::AfterBody(0).size(), 'x')));
+        CHECK(blueward::PreviousAvailable(fixture.patch.gameDir, fixture.state));
+
+        std::string code;
+        message.clear();
+        CHECK(!blueward::RestorePreviousVersion(fixture.patch.gameDir, fixture.state, fixture.backups, Options(), message, &code));
+        CHECK_MSG(code == "E_PREVIOUS_SNAPSHOT", code);
+        CHECK(message == blueward::msg::PreviousSnapshotBroken(blueward::BaseName(fixture.patch.TargetPath(0))));
+        for (std::size_t i = 0; i < 5; ++i) CHECK(testutil::Read(fixture.patch.TargetPath(i)) == v2.after[i]);
+        std::string installed;
+        CHECK(blueward::InstalledVersion(fixture.state, installed));
+        CHECK(installed == "2026.11.28-1");
+        std::wstring journal;
+        CHECK(!blueward::FindUnfinishedJournal(fixture.patch.gameDir, fixture.state, fixture.backups, journal));
+        // Nothing was written, so the version being left was not snapshotted either.
+        CHECK(!blueward::DirExists(fixture.state + L"\\originals\\prev\\2026.11.28-1"));
+    }
+    {
+        // Item 9: a running game refuses the rollback before any write.
+        Fixture fixture;
+        CHECK_MSG(fixture.Build(L"previous-running"), fixture.error);
+        CHECK(fixture.Install());
+        Version v2;
+        std::string makeError;
+        CHECK_MSG(MakeVersion(fixture, "2026.11.28-1", 'b', v2, makeError), makeError);
+        std::wstring message;
+        CHECK_MSG(InstallVersion(fixture, v2, message), blueward::Narrow(message));
+
+        std::string code;
+        message.clear();
+        CHECK(!blueward::RestorePreviousVersion(fixture.patch.gameDir, fixture.state, fixture.backups, Options(true), message, &code));
+        CHECK(code == "E_GAME_RUNNING");
+        CHECK(message == blueward::msg::FromUtf8(blueward::msg::kGameRunning));
+        for (std::size_t i = 0; i < 5; ++i) CHECK(testutil::Read(fixture.patch.TargetPath(i)) == v2.after[i]);
+        std::string installed;
+        CHECK(blueward::InstalledVersion(fixture.state, installed));
+        CHECK(installed == "2026.11.28-1");
+    }
+    {
+        // Item 9: a failure mid-swap rolls every target back to the version being left and drops
+        // the undo snapshot; the older snapshot and install.json stay untouched and a retry works.
+        Fixture fixture;
+        CHECK_MSG(fixture.Build(L"previous-rollback"), fixture.error);
+        CHECK(fixture.Install());
+        Version v2;
+        std::string makeError;
+        CHECK_MSG(MakeVersion(fixture, "2026.11.28-1", 'b', v2, makeError), makeError);
+        std::wstring message;
+        CHECK_MSG(InstallVersion(fixture, v2, message), blueward::Narrow(message));
+
+        blueward::InstallOptions options = Options();
+        options.failCommit = [](int index) { return index == 2; };
+        std::string code;
+        message.clear();
+        CHECK(!blueward::RestorePreviousVersion(fixture.patch.gameDir, fixture.state, fixture.backups, options, message, &code));
+        CHECK_MSG(code == "E_PREVIOUS_WRITE", code);
+        for (std::size_t i = 0; i < 5; ++i) CHECK(testutil::Read(fixture.patch.TargetPath(i)) == v2.after[i]);
+        std::string installed;
+        CHECK(blueward::InstalledVersion(fixture.state, installed));
+        CHECK(installed == "2026.11.28-1");
+        CHECK(!blueward::DirExists(fixture.state + L"\\originals\\prev\\2026.11.28-1"));
+        std::wstring journal;
+        CHECK(!blueward::FindUnfinishedJournal(fixture.patch.gameDir, fixture.state, fixture.backups, journal));
+        std::string previousVersion;
+        CHECK(blueward::PreviousAvailable(fixture.patch.gameDir, fixture.state, &previousVersion));
+        CHECK(previousVersion == "2026.11.27-1");
+
+        message.clear();
+        code.clear();
+        CHECK_MSG(blueward::RestorePreviousVersion(fixture.patch.gameDir, fixture.state, fixture.backups, Options(), message, &code),
+                  blueward::Narrow(message));
+        CHECK(code.empty());
+        for (std::size_t i = 0; i < 5; ++i) CHECK(testutil::Read(fixture.patch.TargetPath(i)) == testgame::AfterBody(i));
     }
 }

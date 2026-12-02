@@ -31,8 +31,29 @@ struct ResolvedFile {
     std::uint64_t deltaSize = 0;
     bool missing = false;
     bool backupReused = false;
+    // Journal only: the rollback source is a vanilla original listed in originals\index.json. A
+    // previous-version restore journals the snapshot of the version being left instead, which must
+    // never be removed from that index.
+    bool backupIndexed = true;
     DWORD attributes = FILE_ATTRIBUTE_NORMAL;
     bool committed = false;
+};
+
+// One payload of the translation that was on disk when the current one was installed.
+struct PreviousFile {
+    std::string target;  // game-relative target, as in files[].target
+    std::string sha256;  // identity the snapshot must match after a restore
+    std::uint64_t size = 0;
+    DWORD attributes = FILE_ATTRIBUTE_NORMAL;
+};
+
+// The previous translation version: <state>\originals\prev\<version>\<basename>, recorded in
+// install.json as `previous`. A snapshot is never a vanilla original and is never duplicated.
+struct PreviousVersion {
+    bool present = false;  // the state file carries a complete, well-formed block
+    std::string version, revision;
+    std::string snapshotRel;  // prev\<version>, relative to the originals root
+    std::vector<PreviousFile> files;
 };
 
 struct InstallPlan {
@@ -54,6 +75,7 @@ struct InstallState {
     std::wstring gameRoot;
     std::string patchVersion, gameVersion, resourceRevision, manifestSha256, installedAt;
     std::vector<ResolvedFile> files;
+    PreviousVersion previous;
 };
 
 enum class InstallPhase { Checking, Downloading, Verifying, Extracting, Installing, Done };
@@ -106,6 +128,19 @@ bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const st
 bool RestoreInstall(const std::wstring& gameDir, const std::wstring& stateRoot, const std::wstring& backupsRoot, const RunningProbe& gameRunning,
                     std::wstring& message, std::string* code = nullptr);
 // Informational success with code E_RESTORE_NONE when nothing is installed.
+
+// Swaps the five to sixteen targets back to the translation recorded as `previous`: every snapshot
+// file is verified by size and SHA-256 before the first write, the version being left is copied to
+// its own snapshot first, and the operation uses the same journal, `.blueward-new`, ReplaceFileW and
+// rollback path as an install. The vanilla originals stay untouched; the version being left becomes
+// the new `previous`, so the action can be undone.
+bool RestorePreviousVersion(const std::wstring& gameDir, const std::wstring& stateRoot, const std::wstring& backupsRoot,
+                            const InstallOptions& options, std::wstring& message, std::string* code = nullptr);
+
+// True when install.json holds a previous version whose target list matches the installed one, whose
+// revision matches, and whose snapshot files are present with the recorded sizes. Size only: the
+// transaction re-hashes every file before the first write.
+bool PreviousAvailable(const std::wstring& gameDir, const std::wstring& stateRoot, std::string* version = nullptr);
 
 // Copies legacy sibling `<target>.apbak` files into the state folder and records them in
 // index.json. Read-only with respect to the game; the sibling is never deleted. Idempotent;

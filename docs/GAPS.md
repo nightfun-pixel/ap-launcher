@@ -2,7 +2,7 @@
 
 # Test gaps
 
-The test matrix uses T-001…T-139 case numbers; the delta path adds D-01…D-03. The CTest suite (`build\blueward_tests.exe`, 1686 checks) automates the mechanical part. This page lists what it does not automate, so a green run is not read as full coverage.
+The test matrix uses T-001…T-139 case numbers; the delta path adds D-01…D-03 and the previous-version path P-01…P-04. The CTest suite (`build\blueward_tests.exe`, 1894 checks) automates the mechanical part. This page lists what it does not automate, so a green run is not read as full coverage.
 
 ## Covered headlessly
 
@@ -23,6 +23,7 @@ The test matrix uses T-001…T-139 case numbers; the delta path adds D-01…D-03
 | ZIP container, traversal, extraction, payload identity | T-079, T-080, T-081, T-082, T-083, T-084, T-086, T-087 |
 | Process refusal, install, rollback, install state | T-090, T-091, T-094 (partial), T-096, T-099, T-102, T-103 |
 | Restore, idempotence, partial retry, running refusal | T-108, T-109, T-111, T-112, T-113 |
+| Previous-version snapshot over a managed install, restore round-trip and undo, rotation with three versions, size and SHA-256 refusal, running refusal, mid-swap rollback | P-01 (synthetic) |
 | Self-update versioning, handoff, rollback, cleanup | T-117, T-121, T-122, T-123 (partial) |
 | SHA-256 vectors and progress | T-131 |
 
@@ -59,6 +60,9 @@ The test matrix uses T-001…T-139 case numbers; the delta path adds D-01…D-03
 | D-01 | The real multi-megabyte delta archive (71 MB measured) applied to the live 3273853 tree | Only a committed 100-byte zstd frame against a 33 KB base is automated; a live run needs the game closed, an owner-approved backup and the published delta release. |
 | D-02 | Managed re-install switching to `patch.fallback` on a real previous output | The switch is tested against a synthetic `install.json` and full archive; the real 0.1.9 → 0.1.10 state is one data point, not a matrix. |
 | D-03 | Peak memory and disk during a 134 MB base patch | The 256 MiB window and 512 MiB base cap are code limits; no runtime measurement or low-memory machine run. |
+| P-02 | Real multi-version acceptance: install over a previous translation, roll back, undo, then restore vanilla on the live 3273853 tree | The synthetic suite covers the mechanics; the live tree has no second translation version yet, and the run needs the game closed and an owner-approved backup. |
+| P-03 | Kill during a previous-version restore, then `Завершить откат` | The journal and the rollback are the install path, which is exercised by failure injection, but no test kills the process mid-swap. |
+| P-04 | Same-size snapshot corruption detected before the click | The action is offered on presence and size only; a full pass over about 234 MB on every UI refresh is not acceptable, so the transaction re-hashes the snapshot and reports `E_PREVIOUS_SNAPSHOT` without writing. |
 | L-01…L-06 | Official-launcher patch on a live install: translate, restart, restore, launcher running, launcher updated by Yostar, non-writable folder | The asar writer, pack application, adoption, restore and refusal paths are covered by `tests/test_launcher_patch.cpp` on synthetic archives, and the real 1.8.1 archive was patched and restored byte-identically in a temporary copy. A live install needs the launcher closed, and the official launcher runs as `requireAdministrator`. |
 
 ## Official launcher checks

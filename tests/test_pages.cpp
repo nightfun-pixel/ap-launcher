@@ -340,4 +340,78 @@ void RunPageTests() {
         CHECK(minimumLayout.card.w <= 760.0f);
         CHECK(minimumLayout.card.x >= 0.0f);
     }
+    {
+        // Item 9: the rollback action appears only with a verified previous version, and the fourth
+        // action still leaves Play on its own full-width row inside the card at the minimum size.
+        blueward::ui::AppView view;
+        view.hasGame = true;
+        view.gameVersion = L"1.0.2";
+        view.resourceRevision = L"3273853";
+        view.localState = blueward::LocalState::Installed;
+        view.canInstall = true;
+        view.installed = true;
+        view.installedVersion = L"2026.11.28-1";
+        const blueward::ui::UiModel without = blueward::ui::BuildMain(view);
+        CHECK(Find(without, L"previous") == nullptr);
+        CHECK(without.buttons.size() == 3);
+
+        view.previousAvailable = true;
+        const blueward::ui::UiModel model = blueward::ui::BuildMain(view);
+        const blueward::ui::UiButton* previous = Find(model, L"previous");
+        CHECK(previous != nullptr);
+        CHECK(previous && previous->label == L"Вернуть предыдущую версию");
+        CHECK(previous && previous->enabled && !previous->primary);
+        CHECK(model.buttons.size() == 4);
+        const blueward::ui::Layout layout = blueward::ui::ComputeLayout(model, 760.0f, 520.0f);
+        const blueward::ui::PlacedButton* play = FindPlaced(layout, L"play");
+        const blueward::ui::PlacedButton* placed = FindPlaced(layout, L"previous");
+        CHECK(play != nullptr && placed != nullptr);
+        if (play && placed && !layout.rows.empty()) {
+            CHECK(play->primary);
+            CHECK(play->rect.w > placed->rect.w * 1.8f);
+            CHECK(play->rect.y > layout.rows.back().rect.y + layout.rows.back().rect.h - 1.0f);
+            CHECK(!Overlaps(play->rect, placed->rect));
+        }
+        for (const blueward::ui::PlacedButton& button : layout.buttons)
+            CHECK(layout.card.Contains(button.rect.x + 1, button.rect.y + 1));
+
+        // A running job hides every action but cancel.
+        view.job = blueward::ui::Job::Installing;
+        const blueward::ui::UiModel busy = blueward::ui::BuildMain(view);
+        CHECK(Find(busy, L"previous") == nullptr);
+
+        // The error card keeps "Повторить" and drops the redundant rollback action.
+        view.job = blueward::ui::Job::None;
+        view.error = L"Снимок предыдущей версии повреждён.";
+        view.errorCode = L"E_PREVIOUS_SNAPSHOT";
+        const blueward::ui::UiModel failed = blueward::ui::BuildMain(view);
+        CHECK(Find(failed, L"previous") == nullptr);
+        CHECK(Find(failed, L"retry") != nullptr);
+        CHECK(failed.buttons.size() == 5);
+    }
+    {
+        // A previous version beside an offered update keeps the update primary and on top.
+        blueward::ui::AppView view;
+        view.hasGame = true;
+        view.gameVersion = L"1.0.2";
+        view.resourceRevision = L"3273853";
+        view.localState = blueward::LocalState::Installed;
+        view.canInstall = true;
+        view.installed = true;
+        view.installedVersion = L"2026.11.28-1";
+        view.updateAvailable = true;
+        view.latestPatch = L"2026.11.29-1";
+        view.previousAvailable = true;
+        const blueward::ui::UiModel model = blueward::ui::BuildMain(view);
+        const blueward::ui::UiButton* install = Find(model, L"install");
+        CHECK(install && install->primary && install->enabled);
+        CHECK(Find(model, L"previous") != nullptr);
+        const blueward::ui::Layout layout = blueward::ui::ComputeLayout(model, 1100.0f, 720.0f);
+        const blueward::ui::PlacedButton* play = FindPlaced(layout, L"play");
+        CHECK(play != nullptr);
+        if (play) CHECK(play->rect.w == layout.card.w - 56.0f);
+        const blueward::ui::PlacedButton* placedInstall = FindPlaced(layout, L"install");
+        CHECK(placedInstall != nullptr);
+        if (placedInstall) CHECK(!placedInstall->primary || placedInstall->rect.w < layout.card.w - 56.0f);
+    }
 }
