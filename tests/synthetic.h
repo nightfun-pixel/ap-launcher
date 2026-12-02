@@ -151,12 +151,14 @@ inline std::string SerializeManifest(const blueward::Manifest& manifest) {
 }
 
 // Builds <root>\AZUPRO_JP with the game marker, the version files and `payloadCount` original
-// targets (5..16), plus <root>\patch.zip and a parsed manifest that describes them.
+// targets (5..64), plus <root>\patch.zip and a parsed manifest that describes them.
+// `deferParse` is for the delta builder: a 29-payload document is schema 2, which cannot be
+// written as schema 1, so BuildDelta fills the delta blocks and parses once at the end.
 inline bool Build(const std::wstring& root, const std::wstring& revision, Synthetic& out, std::string& error,
-                  std::size_t payloadCount = 5) {
+                  std::size_t payloadCount = 5, bool deferParse = false) {
     out = {};
-    if (payloadCount < blueward::kMinPayloads || payloadCount > blueward::kMaxPayloads) {
-        error = "the synthetic payload count is outside 5..16";
+    if (payloadCount < blueward::kMinPayloads || payloadCount > blueward::kMaxPayloadsV2) {
+        error = "the synthetic payload count is outside 5..64";
         return false;
     }
     out.root = root;
@@ -256,11 +258,13 @@ inline bool Build(const std::wstring& root, const std::wstring& revision, Synthe
 
     blueward::Manifest parsed;
     std::string parseError;
-    if (!blueward::ParseManifest(manifestText, parsed, parseError)) {
-        error = parseError;
-        return false;
+    if (!deferParse) {
+        if (!blueward::ParseManifest(manifestText, parsed, parseError)) {
+            error = parseError;
+            return false;
+        }
+        out.manifest = parsed;
     }
-    out.manifest = parsed;
     return true;
 }
 
@@ -268,7 +272,7 @@ inline bool Build(const std::wstring& root, const std::wstring& revision, Synthe
 // against that file's original bytes, and the full archive from Build() stays as patch.fallback.
 inline bool BuildDelta(const std::wstring& root, const std::wstring& revision, Synthetic& out, std::string& error,
                        std::size_t payloadCount = 5) {
-    if (!Build(root, revision, out, error, payloadCount)) return false;
+    if (!Build(root, revision, out, error, payloadCount, true)) return false;
     out.fullZipPath = out.zipPath;
     out.zipPath = root + L"\\patch-delta.zip";
     std::vector<testzip::Item> items;

@@ -8,7 +8,8 @@ rebuilds each target from the vanilla file already on disk. The schema-1 feed is
 0.1.9 and older keep installing full archives from the same `manifest.json` and
 `manifest-<rev>.json`.
 
-> Status: source complete, **not published**. No tag, release or asset was created from this tree.
+> Status: published as `launcher-v0.1.10` on 2026-12-01T23:23Z and Latest; the release carries
+> `BLUEWARD.exe`, `manifest.json` and `manifest-3299062.json`.
 
 ## What changed
 
@@ -59,14 +60,17 @@ unchanged.
 
 ## Artifact
 
-Local build from this tree, not published:
+Published as `launcher-v0.1.10` on 2026-12-01T23:23Z, Latest:
 
 | File | Size | SHA-256 |
 | --- | ---: | --- |
-| `dist\BLUEWARD.exe` | 5,408,256 | `3E77B977EBCBBB81C2EE247C09981E2C14D1ED2D31167E2FBFD92405B3174BCE` |
+| `BLUEWARD.exe` | 5,417,472 | `3CF0D4A0409EA4A2E24492A9C8840BEA75D4D39FBD9583C8E24FFDA7219190E1` |
+| `manifest.json` | 2,562 | `7181FB1F4E95213E129EA9E76632AF27BBAEFA2F2F1911888C56E83DF206A99B` |
+| `manifest-3299062.json` | 6,416 | `624FDC80B4DEDD4A745FB85F0B056E1DE6A4ABBB84A09ED7954500BF1F31A296` |
 
-The 0.1.9 artifact was 5,318,144 bytes, so the delta decoder adds 90,112 bytes. File version
-resource: `0.1.10`.
+The artifact built while this note was written was 5,408,256 bytes; the published release build is
+5,417,472 bytes, and the hash above is the one to compare against. The 0.1.9 artifact was 5,318,144
+bytes. File version resource: `0.1.10`.
 
 ## Upgrade
 

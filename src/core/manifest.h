@@ -79,14 +79,20 @@ struct Manifest {
 
 // A release carries 5 to 16 payloads. A source is a root-level ZIP name matching
 // [A-Za-z0-9][A-Za-z0-9._-]{0,63}; it must be unique, and targets are validated separately.
+// Schema 1 keeps the window every shipped launcher has: 0.1.9 and 0.1.10 refuse a 17th entry
+// before they read the launcher block, which is why the publisher never writes a wide document
+// as schema 1. Schema 2 is the delta document those parsers never request and carries up to 64.
 inline constexpr std::size_t kMinPayloads = 5;
 inline constexpr std::size_t kMaxPayloads = 16;
+inline constexpr std::size_t kMaxPayloadsV2 = 64;
 bool IsPayloadSourceName(std::string_view name);
 
 // Schema 1, 5 to 16 payloads, safe targets under AzurPromiliaJP_Data/, canonical URLs,
 // strict sizes, lower-case hashes, no duplicate keys, depth at most 32, valid UTF-8.
-// Schema 2 is the delta document (`mode: "delta"`, `patch.fallback`, optional per-file `delta`);
-// every schema-1 key and rule stays exactly as before, so a schema-1 document never gains a key.
+// Schema 2 is the delta document (`mode: "delta"`, `patch.fallback`, optional per-file `delta`)
+// and widens the payload window to 5..64; every schema-1 key and rule stays exactly as before,
+// so a schema-1 document never gains a key.  Schema 2 alone also accepts the wide release tag
+// `patch-<revision>-r<N>`; the old launchers never request it.
 // On failure `code` (when given) receives the stable E_MANIFEST_* / E_NET_* / E_DELTA_* code.
 bool ParseManifest(std::string_view json, Manifest& out, std::string& error, std::string* code = nullptr);
 
@@ -109,6 +115,11 @@ bool IsCanonicalManifestUrl(std::string_view url);
 bool IsCanonicalPatchUrl(std::string_view url, std::string_view revision);
 // The delta archive lives beside the full one: releases/download/patch-<rev>/patch-<rev>-delta.zip.
 bool IsCanonicalDeltaUrl(std::string_view url, std::string_view revision);
+// A wide release's own tag, `patch-<revision>-r<N>`, and the archives under it:
+// releases/download/patch-<rev>-r<N>/patch-<rev>-r<N>[-delta].zip.  Schema 2 accepts these beside
+// the bare tag; schema 1 never does, so an old launcher cannot resolve a wide document by accident.
+bool IsCanonicalSuffixedPatchUrl(std::string_view url, std::string_view revision);
+bool IsCanonicalSuffixedDeltaUrl(std::string_view url, std::string_view revision);
 
 std::string ResolveUrl(std::string_view base, std::string_view relative);
 // The per-revision feed beside the latest manifest: .../releases/latest/download/manifest-<rev>.json.

@@ -107,11 +107,7 @@ FeedStatus FetchFeed(HttpClient& http, std::string_view localRevision, FeedCheck
         out.status = FeedStatus::NoPatch;
         return out.status;
     }
-    if (!latestMissing && latest.patch.resourceRevision == localRevision) {
-        out.patchManifest = std::move(latest);
-        out.status = FeedStatus::Available;
-        return out.status;
-    }
+    const bool latestUsable = !latestMissing && latest.patch.resourceRevision == localRevision;
 
     const std::string v2Url = SiblingManifestV2(latestUrl, localRevision);
     const std::string fallbackUrl = SiblingManifest(latestUrl, localRevision);
@@ -121,15 +117,21 @@ FeedStatus FetchFeed(HttpClient& http, std::string_view localRevision, FeedCheck
         out.status = FeedStatus::Error;
         return out.status;
     }
-    // 0.1.10 asks for the delta document first; a missing file (404/410) is the normal fallback to
-    // the schema-1 sibling, and both missing means no patch. A malformed delta document is an
-    // error, not a silent downgrade: its archive identity was signed for this revision.
+    // The delta document is asked for first even when the latest schema-1 manifest already names
+    // this revision: the wide set keeps the revision and lives only there (`patch-<rev>-r<N>`).
+    // A missing file (404/410) falls back to that latest document and then to the schema-1
+    // sibling; a malformed delta document is an error, not a silent downgrade.
     for (const std::string& url : {v2Url, fallbackUrl}) {
         body.clear();
         status = 0;
         if (!FetchJson(http, url, body, status, error)) {
             if (status == 404 || status == 410) {
                 error.clear();
+                if (latestUsable) {
+                    out.patchManifest = std::move(latest);
+                    out.status = FeedStatus::Available;
+                    return out.status;
+                }
                 continue;
             }
             out.errorCode = "E_NET";

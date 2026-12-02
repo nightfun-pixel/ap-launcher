@@ -1,4 +1,5 @@
 #include "check.h"
+#include "manifest_documents.h"
 
 #include <string>
 
@@ -44,6 +45,21 @@ std::string ReplaceFirst(const std::string& text, const std::string& needle, con
     std::string out = text;
     out.replace(at, needle.size(), value);
     return out;
+}
+
+std::string ReplaceAll(const std::string& text, const std::string& needle, const std::string& value) {
+    std::string out;
+    std::size_t at = 0;
+    while (true) {
+        const std::size_t found = text.find(needle, at);
+        if (found == std::string::npos) {
+            out += text.substr(at);
+            return out;
+        }
+        out += text.substr(at, found - at);
+        out += value;
+        at = found + needle.size();
+    }
 }
 
 std::string PayloadEntry(std::size_t index) {
@@ -180,6 +196,91 @@ void RunManifestTests() {
         std::string code;
         CHECK(!Parses(ManifestWithPayloads(17), &code));
         CHECK(code == "E_MANIFEST_SCHEMA");
+    }
+    {
+        // The 29-payload r16 set.  Schema 1 refuses it at every launcher — 0.1.9 and 0.1.10
+        // stop before the launcher block, which is why the publisher never writes it there.
+        // Schema 2 is the document 0.1.11 reads first, and its window stops at 64.
+        const std::string wide1 = manifestdoc::Build(
+            {.revision = "3299100", .launcherVersion = "0.1.11", .files = 29, .schema = 1});
+        blueward::Manifest manifest;
+        std::string error;
+        std::string code;
+        CHECK(!blueward::ParseManifest(wide1, manifest, error, &code));
+        CHECK(code == "E_MANIFEST_SCHEMA");
+
+        const std::string wide2 = manifestdoc::Build(
+            {.revision = "3299100", .launcherVersion = "0.1.11", .files = 29, .schema = 2});
+        error.clear();
+        code.clear();
+        CHECK_MSG(blueward::ParseManifest(wide2, manifest, error, &code), error);
+        CHECK(code.empty());
+        CHECK(manifest.schema == 2);
+        CHECK(manifest.patch.delta);
+        CHECK(manifest.patch.hasFallback);
+        CHECK(manifest.patch.files.size() == 29);
+        if (manifest.patch.files.size() == 29) {
+            CHECK(manifest.patch.files[0].hasDelta);
+            CHECK(manifest.patch.files[28].hasDelta);
+            CHECK(manifest.patch.files[28].source == "extra-28.bytes");
+        }
+
+        const std::string sixtyFour = manifestdoc::Build(
+            {.revision = "3299100", .launcherVersion = "0.1.11", .files = 64, .schema = 2});
+        error.clear();
+        CHECK_MSG(blueward::ParseManifest(sixtyFour, manifest, error), error);
+        CHECK(manifest.patch.files.size() == 64);
+
+        const std::string sixtyFive = manifestdoc::Build(
+            {.revision = "3299100", .launcherVersion = "0.1.11", .files = 65, .schema = 2});
+        error.clear();
+        code.clear();
+        CHECK(!blueward::ParseManifest(sixtyFive, manifest, error, &code));
+        CHECK(code == "E_MANIFEST_SCHEMA");
+    }
+    {
+        // The wide release's own tag.  Schema 2 accepts `patch-<rev>-r<N>` and the archives under
+        // it; schema 1 still refuses it, so 0.1.9/0.1.10 keep resolving only patch-<rev>.
+        const std::string wide = ReplaceAll(DeltaManifest(), "patch-3273853", "patch-3273853-r16");
+        CHECK(wide.find("patch-3273853-r16-r16") == std::string::npos);
+        blueward::Manifest manifest;
+        std::string error;
+        std::string code;
+        CHECK_MSG(blueward::ParseManifest(wide, manifest, error), error);
+        CHECK(manifest.patch.url ==
+              "https://github.com/nightfun-pixel/ap-launcher/releases/download/"
+              "patch-3273853-r16/patch-3273853-r16-delta.zip");
+        CHECK(manifest.patch.fallback.url ==
+              "https://github.com/nightfun-pixel/ap-launcher/releases/download/"
+              "patch-3273853-r16/patch-3273853-r16.zip");
+        CHECK(manifest.patch.delta);
+        CHECK(manifest.patch.hasFallback);
+
+        // The same tag on a schema 1 document is not a URL the old parser ever accepts.
+        const std::string schema1 = ReplaceAll(kValid, "patch-3273853", "patch-3273853-r16");
+        std::string schema1Code;
+        CHECK(!Parses(schema1, &schema1Code));
+        CHECK(schema1Code == "E_NET_URL");
+
+        // A tag and a file name that do not match are refused even in schema 2.
+        const std::string mismatched = ReplaceFirst(
+            wide, "patch-3273853-r16-delta.zip", "patch-3273853-r17-delta.zip");
+        CHECK(!mismatched.empty());
+        code.clear();
+        CHECK(!blueward::ParseManifest(mismatched, manifest, error, &code));
+        CHECK(code == "E_NET_URL");
+
+        // The downloader's own allowlist has to accept both wide archives.
+        std::string why;
+        CHECK(blueward::IsAllowedDownloadUrl(
+            "https://github.com/nightfun-pixel/ap-launcher/releases/download/"
+            "patch-3273853-r16/patch-3273853-r16.zip", why));
+        CHECK(blueward::IsAllowedDownloadUrl(
+            "https://github.com/nightfun-pixel/ap-launcher/releases/download/"
+            "patch-3273853-r16/patch-3273853-r16-delta.zip", why));
+        CHECK(!blueward::IsAllowedDownloadUrl(
+            "https://github.com/nightfun-pixel/ap-launcher/releases/download/"
+            "patch-3273853-r16/patch-3273853-r16-extra.zip", why));
     }
     {
         // T-037: target grammar, reserved names, trailing dot/space, duplicate basename.

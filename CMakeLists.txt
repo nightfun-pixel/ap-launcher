@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Blueward VERSION 0.1.10 LANGUAGES C CXX)
+project(Blueward VERSION 0.1.11 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -162,3 +162,22 @@ add_executable(blueward_tests
 target_include_directories(blueward_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}" tests)
 target_link_libraries(blueward_tests PRIVATE blueward_core ws2_32 cabinet)
 add_test(NAME core COMMAND blueward_tests)
+
+# The old-launcher compatibility harness.  It compiles the real 0.1.9 parser and feed
+# (tests/old/, copied from tag launcher-v0.1.9) beside the documents the publisher writes, and
+# answers one question: does a launcher people already have still see the update?  It cannot link
+# blueward_core, because the old files define the same blueward::ParseManifest / FetchFeed.
+add_executable(blueward_legacy_tests
+  tests/test_legacy.cpp
+  tests/old/feed_v019.cpp
+  tests/old/manifest_v019.cpp
+  src/core/fileio.cpp
+  src/core/http.cpp
+  src/core/json.cpp
+  src/core/log.cpp
+  src/core/sha256.cpp
+  src/core/text.cpp)
+target_include_directories(blueward_legacy_tests PRIVATE
+  "${CMAKE_CURRENT_SOURCE_DIR}/src" "${CMAKE_CURRENT_BINARY_DIR}" tests)
+target_link_libraries(blueward_legacy_tests PRIVATE ws2_32 bcrypt winhttp)
+add_test(NAME legacy COMMAND blueward_legacy_tests)

@@ -776,9 +776,12 @@ bool BuildPlan(const Manifest& manifest, const std::wstring& gameDir, InstallPla
         resolved.attributes = attributes == INVALID_FILE_ATTRIBUTES ? FILE_ATTRIBUTE_NORMAL : attributes;
         plan.files.push_back(std::move(resolved));
     }
-    if (plan.files.size() < kMinPayloads || plan.files.size() > kMaxPayloads) {
+    // The document decided the window: schema 1 is 5..16 for every launcher, schema 2 up to 64.
+    const std::size_t payloadLimit = manifest.schema == 2 ? kMaxPayloadsV2 : kMaxPayloads;
+    if (plan.files.size() < kMinPayloads || plan.files.size() > payloadLimit) {
         plan.errorCode = "E_MANIFEST_SCHEMA";
-        error = "the manifest does not list 5 to 16 payloads";
+        error = manifest.schema == 2 ? "the manifest does not list 5 to 64 payloads"
+                                     : "the manifest does not list 5 to 16 payloads";
         return false;
     }
     return true;

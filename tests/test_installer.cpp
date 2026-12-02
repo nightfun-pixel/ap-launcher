@@ -508,6 +508,42 @@ void RunInstallerTests() {
         CHECK(plan.errorCode == "E_MANIFEST_SCHEMA");
     }
     {
+        // The r16 wide set: 29 payloads travel only in schema 2, and the plan holds all of them.
+        Fixture fixture;
+        CHECK_MSG(fixture.BuildDelta(L"install-wide-29", L"3299100", 29), fixture.error);
+        CHECK(fixture.error.empty());
+        CHECK(fixture.patch.manifest.schema == 2);
+        CHECK(fixture.patch.manifest.patch.files.size() == 29);
+        CHECK(fixture.plan.files.size() == 29);
+        CHECK(fixture.plan.errorCode.empty());
+        CHECK(fixture.plan.deltaArchive);
+        CHECK(fixture.plan.hasFallback);
+    }
+    {
+        // The wide set's own tag `patch-<rev>-r16`: schema 2 parses it and the plan holds every
+        // file.  The same document as schema 1 would be refused (checked in test_manifest.cpp).
+        Fixture fixture;
+        CHECK_MSG(fixture.BuildDelta(L"install-wide-suffix", L"3299100", 29), fixture.error);
+        blueward::Manifest wide = fixture.patch.manifest;
+        wide.patch.url =
+            "https://github.com/nightfun-pixel/ap-launcher/releases/download/"
+            "patch-3299100-r16/patch-3299100-r16-delta.zip";
+        wide.patch.fallback.url =
+            "https://github.com/nightfun-pixel/ap-launcher/releases/download/"
+            "patch-3299100-r16/patch-3299100-r16.zip";
+        const std::string text = testgame::SerializeManifest(wide);
+        blueward::Manifest parsed;
+        std::string error;
+        CHECK_MSG(blueward::ParseManifest(text, parsed, error), error);
+        blueward::InstallPlan plan;
+        error.clear();
+        CHECK_MSG(blueward::BuildPlan(parsed, fixture.patch.gameDir, plan, error), error);
+        CHECK(plan.files.size() == 29);
+        CHECK(plan.archiveUrl == wide.patch.url);
+        CHECK(plan.fallbackUrl == wide.patch.fallback.url);
+        CHECK(plan.deltaArchive);
+    }
+    {
         // Legacy sibling backups are copied into the state folder on first run; the sibling is kept
         // and the game files are never written by migration.
         Fixture fixture;

@@ -24,6 +24,31 @@ bool IsDigits(std::string_view value, std::size_t maxLength) {
     return true;
 }
 
+// The wide set's own release tag: `patch-<revision>-r<N>`.  Only a schema 2 document may name it;
+// schema 1 keeps the bare `patch-<revision>` so 0.1.9/0.1.10 resolve exactly what they always did.
+bool WideTagFor(std::string_view tag, std::string_view revision) {
+    const std::string prefix = "patch-" + std::string(revision);
+    if (tag.size() <= prefix.size() + 2) return false;
+    if (tag.compare(0, prefix.size(), prefix) != 0) return false;
+    if (tag.compare(prefix.size(), 2, "-r") != 0) return false;
+    const std::string_view number = tag.substr(prefix.size() + 2);
+    if (number.size() > 6) return false;
+    for (const char c : number)
+        if (c < '0' || c > '9') return false;
+    return true;
+}
+
+// The numeric revision of a wide tag, or an empty string when the tag is not one.
+std::string WideTagRevision(std::string_view tag) {
+    const std::string_view prefix = "patch-";
+    if (tag.rfind(prefix, 0) != 0) return {};
+    const std::size_t dash = tag.rfind("-r");
+    if (dash == std::string_view::npos || dash <= prefix.size()) return {};
+    const std::string revision(tag.substr(prefix.size(), dash - prefix.size()));
+    if (!WideTagFor(tag, revision)) return {};
+    return revision;
+}
+
 std::string LowerAscii(std::string value) {
     for (char& c : value)
         if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
@@ -346,6 +371,30 @@ bool IsCanonicalDeltaUrl(std::string_view url, std::string_view revision) {
     return url == expected;
 }
 
+bool IsCanonicalSuffixedPatchUrl(std::string_view url, std::string_view revision) {
+    if (!IsDigits(revision, 12)) return false;
+    const std::string head = std::string(kReleasePrefix) + "download/";
+    if (url.rfind(head, 0) != 0) return false;
+    const std::string_view rest = url.substr(head.size());
+    const std::size_t slash = rest.find('/');
+    if (slash == std::string_view::npos) return false;
+    const std::string_view tag = rest.substr(0, slash);
+    if (!WideTagFor(tag, revision)) return false;
+    return rest.substr(slash + 1) == std::string(tag) + ".zip";
+}
+
+bool IsCanonicalSuffixedDeltaUrl(std::string_view url, std::string_view revision) {
+    if (!IsDigits(revision, 12)) return false;
+    const std::string head = std::string(kReleasePrefix) + "download/";
+    if (url.rfind(head, 0) != 0) return false;
+    const std::string_view rest = url.substr(head.size());
+    const std::size_t slash = rest.find('/');
+    if (slash == std::string_view::npos) return false;
+    const std::string_view tag = rest.substr(0, slash);
+    if (!WideTagFor(tag, revision)) return false;
+    return rest.substr(slash + 1) == std::string(tag) + "-delta.zip";
+}
+
 std::string ManifestUrlForRevision(std::string_view revision) {
     if (!IsDigits(revision, 12)) return {};
     std::string base = kFeedUrl;
@@ -412,6 +461,11 @@ bool IsAllowedDownloadUrl(std::string_view url, std::string& why) {
         }
         const std::string revision = path.substr(pathPrefix.size(), slash - pathPrefix.size());
         if (IsCanonicalPatchUrl(url, revision) || IsCanonicalDeltaUrl(url, revision)) return true;
+        // A wide release's own tag (`patch-<revision>-r<N>`); the exact check runs on the number.
+        const std::string base = WideTagRevision("patch-" + revision);
+        if (!base.empty() &&
+            (IsCanonicalSuffixedPatchUrl(url, base) || IsCanonicalSuffixedDeltaUrl(url, base)))
+            return true;
     }
     why = "only the canonical github.com https release URLs are allowed";
     return false;
@@ -595,7 +649,8 @@ bool ParseManifest(std::string_view json, Manifest& out, std::string& error, std
         const Json* mode = patch->Find("mode");
         if (!mode || !mode->isString() || mode->asString() != "delta")
             return fail("E_MANIFEST_SCHEMA", FieldError("patch.mode", "must be \"delta\""));
-        if (!IsCanonicalDeltaUrl(patchUrl->asString(), manifest.patch.resourceRevision))
+        if (!IsCanonicalDeltaUrl(patchUrl->asString(), manifest.patch.resourceRevision) &&
+            !IsCanonicalSuffixedDeltaUrl(patchUrl->asString(), manifest.patch.resourceRevision))
             return fail("E_NET_URL", FieldError("patch.url", "must be the canonical tagged delta archive URL"));
         manifest.patch.delta = true;
 
@@ -604,7 +659,8 @@ bool ParseManifest(std::string_view json, Manifest& out, std::string& error, std
             return fail("E_MANIFEST_SCHEMA", "patch.fallback: must have exactly url, sha256, size");
         const Json* fallbackUrl = fallback->Find("url");
         if (!fallbackUrl || !fallbackUrl->isString() ||
-            !IsCanonicalPatchUrl(fallbackUrl->asString(), manifest.patch.resourceRevision))
+            (!IsCanonicalPatchUrl(fallbackUrl->asString(), manifest.patch.resourceRevision) &&
+             !IsCanonicalSuffixedPatchUrl(fallbackUrl->asString(), manifest.patch.resourceRevision)))
             return fail("E_NET_URL", FieldError("patch.fallback.url", "must be the canonical tagged patch archive URL"));
         manifest.patch.fallback.url = fallbackUrl->asString();
         if (!Hex64(fallback->Find("sha256"), manifest.patch.fallback.sha256))
@@ -621,8 +677,15 @@ bool ParseManifest(std::string_view json, Manifest& out, std::string& error, std
 
     const Json* files = patch->Find("files");
     const std::size_t fileCount = files && files->isArray() ? files->items().size() : 0;
-    if (!files || !files->isArray() || fileCount < kMinPayloads || fileCount > kMaxPayloads)
-        return fail("E_MANIFEST_SCHEMA", FieldError("patch.files", "must list 5 to 16 payloads"));
+    // Schema 1 keeps the 5..16 window of every launcher ever shipped: 0.1.9 and 0.1.10 refuse a
+    // 17th entry with E_MANIFEST_SCHEMA, so a wide set must never be written there.  Schema 2 is
+    // the document those launchers never request, and it carries up to 64 payloads.
+    const std::size_t payloadLimit = schemaVersion == 2 ? kMaxPayloadsV2 : kMaxPayloads;
+    if (!files || !files->isArray() || fileCount < kMinPayloads || fileCount > payloadLimit)
+        return fail("E_MANIFEST_SCHEMA",
+                    FieldError("patch.files", schemaVersion == 2
+                                                    ? "must list 5 to 64 payloads"
+                                                    : "must list 5 to 16 payloads"));
     std::vector<std::string> sources;
     std::vector<std::string> targets;
     std::vector<std::string> basenames;

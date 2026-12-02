@@ -15,6 +15,7 @@ call "%VS%\VC\Auxiliary\Build\vcvars64.bat" >nul || exit /b 1
 cmake -S "%~dp0." -B "%~dp0build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=cl || exit /b 1
 cmake --build "%~dp0build" --clean-first || exit /b 1
 "%~dp0build\blueward_tests.exe" || exit /b 1
+"%~dp0build\blueward_legacy_tests.exe" || exit /b 1
 
 echo.
 echo Built: %~dp0dist\BLUEWARD.exe

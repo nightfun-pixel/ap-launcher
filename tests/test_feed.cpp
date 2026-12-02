@@ -249,7 +249,8 @@ void RunFeedTests() {
         CHECK(state && state->value == L"Патч не выпущен для 3273853");
     }
     {
-        // When the latest manifest already names the local revision, no fallback is requested.
+        // The latest manifest names the local revision: 0.1.11 still asks for the v2 document
+        // first (a wide set shares the revision), and its 404 falls back to the latest itself.
         const blueward::Manifest matching = ForRevision(latest, "3273853");
         const std::string matchingBody = testgame::SerializeManifest(matching);
         loopback::Server server([&](const loopback::Request& request) {
@@ -265,7 +266,40 @@ void RunFeedTests() {
             blueward::FetchFeed(http, "3273853", check, error, server.Url("/latest/download/manifest.json"));
         CHECK(status == blueward::FeedStatus::Available);
         CHECK(check.patchManifest.patch.resourceRevision == "3273853");
-        CHECK(server.Count() == 1);
+        CHECK(check.patchManifest.patch.files.size() == 5);
+        const std::vector<loopback::Request> requests = server.Requests();
+        CHECK(requests.size() == 2);
+        if (requests.size() == 2) {
+            CHECK(requests[0].Path() == "/latest/download/manifest.json");
+            CHECK(requests[1].Path() == "/latest/download/manifest-3273853-v2.json");
+        }
+    }
+    {
+        // The same revision, but a wide v2 document exists: 0.1.11 installs it instead of the
+        // 15-file schema 1 document the latest manifest carries.
+        testgame::Synthetic wideFixture;
+        error.clear();
+        CHECK_MSG(testgame::BuildDelta(testutil::Path(L"feed-wide"), L"3273853", wideFixture, error), error);
+        const std::string wideBody = testgame::SerializeManifest(wideFixture.manifest);
+        const blueward::Manifest matching = ForRevision(latest, "3273853");
+        const std::string matchingBody = testgame::SerializeManifest(matching);
+        loopback::Server server([&](const loopback::Request& request) {
+            loopback::Reply reply;
+            if (request.Path() == "/latest/download/manifest.json") reply.body = matchingBody;
+            else if (request.Path() == "/latest/download/manifest-3273853-v2.json") reply.body = wideBody;
+            else reply.status = 404;
+            return reply;
+        });
+        blueward::WinHttpClient http;
+        blueward::FeedCheck check;
+        error.clear();
+        const blueward::FeedStatus status =
+            blueward::FetchFeed(http, "3273853", check, error, server.Url("/latest/download/manifest.json"));
+        CHECK(status == blueward::FeedStatus::Available);
+        CHECK(check.patchManifest.schema == 2);
+        CHECK(check.patchManifest.patch.delta);
+        CHECK(check.patchManifest.patch.resourceRevision == "3273853");
+        CHECK(server.Count() == 2);
     }
     {
         // A server error is not mistaken for the no-patch state, and no fallback is attempted.
