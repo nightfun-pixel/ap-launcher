@@ -1259,7 +1259,7 @@ bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const st
         PruneSnapshots(stateRoot, keep);
     }
     report.installed = static_cast<int>(state.files.size());
-    message = msg::FromUtf8(msg::kDone);
+    message = msg::Installed(Widen(plan.patchVersion), Widen(state.installedAt));
     LogInfo(L"перевод установлен: " + Widen(plan.patchVersion) + L", файлов: " + std::to_wstring(report.installed));
     phase(InstallPhase::Done);
     return true;

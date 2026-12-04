@@ -11,6 +11,58 @@ namespace blueward::ui {
 
 bool IsBusy(Job job) { return job != Job::None; }
 
+bool JobCancellable(Job job) {
+    switch (job) {
+        case Job::Checking:
+        case Job::Installing:
+        case Job::Updating:
+            return true;
+        default:
+            return false;
+    }
+}
+
+std::wstring ActionStatus(Action action) {
+    switch (action) {
+        case Action::Install: return msg::FromUtf8(msg::kPreflight);
+        case Action::Restore: return msg::FromUtf8(msg::kRestoring);
+        case Action::Previous: return msg::FromUtf8(msg::kRestoringPrevious);
+        case Action::Recover: return msg::FromUtf8(msg::kRollingBack);
+        case Action::Launcher: return msg::FromUtf8(msg::kLauncherPatching);
+        case Action::SelfUpdate: return msg::FromUtf8(msg::kSelfChecking);
+        case Action::CheckFeed: return msg::FromUtf8(msg::kChecking);
+        case Action::Play: return L"Запускаю игру…";
+        case Action::None: break;
+    }
+    return {};
+}
+
+Action ActionFromError(const std::wstring& errorCode) {
+    const auto has = [&](const wchar_t* needle) { return errorCode.find(needle) != std::wstring::npos; };
+    if (has(L"LAUNCHER")) return Action::Launcher;
+    if (has(L"PREVIOUS")) return Action::Previous;
+    if (has(L"SELFUPDATE")) return Action::SelfUpdate;
+    if (has(L"RESTORE")) return Action::Restore;
+    if (has(L"ROLLBACK")) return Action::Recover;
+    if (has(L"FEED")) return Action::CheckFeed;
+    return Action::Install;
+}
+
+EscapeIntent EscapeAction(Page page, Job job) {
+    if (IsBusy(job)) return JobCancellable(job) ? EscapeIntent::Cancel : EscapeIntent::Ignore;
+    return page == Page::Settings ? EscapeIntent::Back : EscapeIntent::Close;
+}
+
+std::wstring WindowTitle(const UiModel& model) {
+    if (!model.error.empty()) {
+        std::wstring text = L"BLUEWARD — ошибка: " + model.error;
+        if (text.size() > 160) text = text.substr(0, 159) + L"…";
+        return text;
+    }
+    if (!model.status.empty()) return L"BLUEWARD — " + model.status;
+    return L"BLUEWARD";
+}
+
 std::wstring FormatPercent(double progress) {
     if (!(progress > 0.0)) return L"0 %";
     const double clamped = std::min(1.0, progress);
@@ -62,7 +114,7 @@ UiModel BuildMain(const AppView& view) {
     if (view.unfinished && !busy) {
         model.buttons.push_back({L"recover", L"Завершить откат", true, true});
     } else if (busy) {
-        model.buttons.push_back({L"cancel", L"Отмена", true, view.job != ui::Job::Restoring && view.job != ui::Job::Updating});
+        model.buttons.push_back({L"cancel", L"Отмена", true, JobCancellable(view.job)});
     } else {
         if (view.installed) {
             model.buttons.push_back({L"play", L"Играть", true, view.hasGame && !busy});
@@ -84,11 +136,12 @@ UiModel BuildMain(const AppView& view) {
                                      false, !busy});
         if (!view.error.empty()) {
             model.buttons.push_back({L"copy", L"Скопировать ошибку", false, true});
+            model.buttons.push_back({L"details", L"Показать полностью", false, true});
             model.buttons.push_back({L"retry", L"Повторить", false, true});
         }
     }
 
-    model.showProgress = busy && view.job != Job::Launcher;
+    model.showProgress = busy && (view.job == Job::Checking || view.job == Job::Installing || view.job == Job::Updating);
     model.progress = std::clamp(view.progress, 0.0, 1.0);
     model.percent = FormatPercent(view.progress);
     if (busy || !view.error.empty()) {
@@ -97,6 +150,9 @@ UiModel BuildMain(const AppView& view) {
         model.status = L"Проверка: ресурс " + revisionLabel;
     } else if (view.noPatch && view.hasGame) {
         model.status = msg::NoPatch(view.resourceRevision, !view.resourcesDownloaded);
+    } else if (!view.result.empty()) {
+        model.status = view.result;
+        model.success = true;
     } else {
         switch (view.localState) {
             case LocalState::NoGame: model.status = msg::FromUtf8(msg::kIdleNoGame); break;
@@ -144,40 +200,45 @@ UiModel BuildSettings(const AppView& view) {
 Layout ComputeLayout(const UiModel& model, float width, float height) {
     Layout layout;
     layout.header = {0, 0, std::max(320.0f, width), theme::kHeaderHeight};
-    const bool compact = width < 1000.0f || height < 680.0f;
-    const float margin = compact ? 28.0f : 48.0f;
+    // Compact metrics stay in use up to 820 DIP because the non-compact rows and buttons need the
+    // taller card. The minimum window is 760x660, so the 150 % DPI minimum (1140x990 physical)
+    // still resolves to the same 760x660 DIP layout.
+    const bool compact = width < 1000.0f || height < 820.0f;
+    const float margin = compact ? 24.0f : 48.0f;
     float cardWidth = std::min(theme::kCardWidth, width - margin * 2);
     if (cardWidth < 260.0f) cardWidth = std::max(260.0f, width - 24.0f);
     float cardX = width - cardWidth - margin;
     if (cardX < margin) cardX = margin;
-    const float cardY = compact ? 76.0f : 88.0f;
-    float cardHeight = std::min(height - cardY - (compact ? 24.0f : 32.0f), compact ? 516.0f : 560.0f);
+    const float cardY = compact ? 72.0f : 88.0f;
+    float cardHeight = std::min(height - cardY - (compact ? 16.0f : 32.0f), compact ? 580.0f : 660.0f);
     if (cardHeight < 300.0f) cardHeight = std::max(240.0f, height - cardY - 12.0f);
     layout.card = {cardX, cardY, cardWidth, cardHeight};
     layout.title = {cardX + 28, cardY + 16, cardWidth - 56, compact ? 42.0f : 50.0f};
 
-    float y = cardY + (compact ? 80.0f : 92.0f);
-    const float rowHeight = compact ? 38.0f : 42.0f;
+    const float contentTop = cardY + (compact ? 72.0f : 84.0f);
+    float y = contentTop;
+    const float rowHeight = compact ? 34.0f : 42.0f;
     for (std::size_t i = 0; i < model.rows.size(); ++i) {
         layout.rows.push_back({{cardX + 28, y, cardWidth - 56, rowHeight}, i});
         y += rowHeight;
     }
-    layout.contentTop = cardY + (compact ? 80.0f : 92.0f);
+    layout.contentTop = contentTop;
     layout.contentBottom = y;
 
-    const float buttonHeight = 44.0f;
+    const float buttonHeight = compact ? 38.0f : 44.0f;
+    const float buttonGap = compact ? 6.0f : 8.0f;
+    const float bottomPad = compact ? (model.footer.empty() ? 14.0f : 30.0f) : (model.footer.empty() ? 20.0f : 34.0f);
     // On the main page the primary action keeps its own full-width row, whatever the number of
     // secondary actions: "Установить / Обновить перевод" does not fit a half column of the 480 px
     // card, and a clipped primary button hides the only action that moves the user forward.
     const bool primaryOnTop = model.page == Page::Main && model.buttons.size() > 2 && model.buttons[0].primary;
     if ((!model.error.empty() || primaryOnTop) && model.buttons.size() > 2) {
-        const float gap = 8.0f;
-        const float columnWidth = (cardWidth - 56 - gap) / 2.0f;
+        const float columnWidth = (cardWidth - 56 - buttonGap) / 2.0f;
         const std::size_t rest = model.buttons.size() - 1;
         const std::size_t rows = (rest + 1) / 2;
         const float gridHeight =
-            buttonHeight + gap + static_cast<float>(rows) * buttonHeight + static_cast<float>(rows - 1) * gap;
-        const float top = cardY + cardHeight - (compact ? 20.0f : 24.0f) - gridHeight;
+            buttonHeight + buttonGap + static_cast<float>(rows) * buttonHeight + static_cast<float>(rows - 1) * buttonGap;
+        const float top = cardY + cardHeight - bottomPad - gridHeight;
         layout.buttons.resize(model.buttons.size());
         for (std::size_t i = 0; i < model.buttons.size(); ++i) {
             PlacedButton placed;
@@ -188,33 +249,31 @@ Layout ComputeLayout(const UiModel& model, float width, float height) {
                 placed.rect = {cardX + 28, top, cardWidth - 56, buttonHeight};
             } else {
                 const std::size_t row = (i - 1) / 2, column = (i - 1) % 2;
-                placed.rect = {cardX + 28 + static_cast<float>(column) * (columnWidth + gap),
-                               top + buttonHeight + gap + static_cast<float>(row) * (buttonHeight + gap), columnWidth,
+                placed.rect = {cardX + 28 + static_cast<float>(column) * (columnWidth + buttonGap),
+                               top + buttonHeight + buttonGap + static_cast<float>(row) * (buttonHeight + buttonGap), columnWidth,
                                buttonHeight};
             }
             layout.buttons[i] = placed;
         }
     } else if (model.buttons.size() > 2) {
         // Two columns, so a settings page does not need a tall stack of buttons.
-        const float gap = 8.0f;
-        const float columnWidth = (cardWidth - 56 - gap) / 2.0f;
+        const float columnWidth = (cardWidth - 56 - buttonGap) / 2.0f;
         const std::size_t rows = (model.buttons.size() + 1) / 2;
-        const std::size_t columns = 2;
-        const float gridHeight = static_cast<float>(rows) * buttonHeight + static_cast<float>(rows - 1) * gap;
-        const float top = cardY + cardHeight - (compact ? 20.0f : 24.0f) - gridHeight;
+        const float gridHeight = static_cast<float>(rows) * buttonHeight + static_cast<float>(rows - 1) * buttonGap;
+        const float top = cardY + cardHeight - bottomPad - gridHeight;
         layout.buttons.resize(model.buttons.size());
         for (std::size_t i = 0; i < model.buttons.size(); ++i) {
-            const std::size_t row = i / columns, column = i % columns;
+            const std::size_t row = i / 2, column = i % 2;
             PlacedButton placed;
             placed.id = model.buttons[i].id;
             placed.primary = model.buttons[i].primary;
             placed.enabled = model.buttons[i].enabled;
-            placed.rect = {cardX + 28 + static_cast<float>(column) * (columnWidth + gap), top + static_cast<float>(row) * (buttonHeight + gap),
-                           columnWidth, buttonHeight};
+            placed.rect = {cardX + 28 + static_cast<float>(column) * (columnWidth + buttonGap),
+                           top + static_cast<float>(row) * (buttonHeight + buttonGap), columnWidth, buttonHeight};
             layout.buttons[i] = placed;
         }
     } else {
-        float by = cardY + cardHeight - (compact ? 20.0f : 24.0f);
+        float by = cardY + cardHeight - bottomPad;
         layout.buttons.resize(model.buttons.size());
         for (int index = static_cast<int>(model.buttons.size()) - 1; index >= 0; --index) {
             by -= buttonHeight;
@@ -224,12 +283,20 @@ Layout ComputeLayout(const UiModel& model, float width, float height) {
             placed.enabled = model.buttons[static_cast<std::size_t>(index)].enabled;
             placed.rect = {cardX + 28, by, cardWidth - 56, buttonHeight};
             layout.buttons[static_cast<std::size_t>(index)] = placed;
-            by -= 8.0f;
+            by -= buttonGap;
         }
-        if (model.showProgress) {
-            layout.progress = {cardX + 28, by - 26.0f, cardWidth - 56, 6.0f};
-            by -= 38.0f;
-        }
+    }
+
+    // Reserve the message panel first: the grid is anchored to the card bottom, the rows come from
+    // the top, and the space between them belongs to status/error. This is what stops a long error
+    // from being painted behind the buttons at the minimum window size.
+    float buttonTop = cardY + cardHeight - bottomPad;
+    for (const PlacedButton& button : layout.buttons) buttonTop = std::min(buttonTop, button.rect.y);
+    const float messageTop = layout.contentBottom + (compact ? 6.0f : 8.0f);
+    const float messageBottom = buttonTop - (compact ? 10.0f : 12.0f);
+    layout.message = {cardX + 28, messageTop, cardWidth - 56, std::max(0.0f, messageBottom - messageTop)};
+    if (model.showProgress && layout.message.h >= 24.0f) {
+        layout.progress = {layout.message.x + 10, layout.message.y + layout.message.h - 10, layout.message.w - 20, 6.0f};
     }
 
     // Header controls: close and minimize at the far right, then Settings, then Telegram.

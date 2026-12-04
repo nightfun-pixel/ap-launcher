@@ -267,7 +267,7 @@ void RunPageTests() {
         const blueward::ui::UiModel model = blueward::ui::BuildMain(view);
         const blueward::ui::UiButton* install = Find(model, L"install");
         CHECK(install != nullptr);
-        CHECK(model.buttons.size() == 4);
+        CHECK(model.buttons.size() == 5);
         const blueward::ui::Layout layout = blueward::ui::ComputeLayout(model, 1100.0f, 720.0f);
         const blueward::ui::PlacedButton* placed = FindPlaced(layout, L"install");
         CHECK(placed != nullptr);
@@ -317,16 +317,16 @@ void RunPageTests() {
         volatile float minimumHeight = blueward::theme::kMinHeight;
         volatile float headerHeight = blueward::theme::kHeaderHeight;
         CHECK(defaultWidth == 900.0f);
-        CHECK(defaultHeight == 620.0f);
+        CHECK(defaultHeight == 660.0f);
         CHECK(minimumWidth == 760.0f);
-        CHECK(minimumHeight == 520.0f);
+        CHECK(minimumHeight == 660.0f);
         CHECK(headerHeight == 56.0f);
         blueward::ui::UiModel model;
         model.title = L"Перевод Azur Promilia";
         model.buttons.push_back({L"install", L"Установить / Обновить перевод", true, true});
         model.buttons.push_back({L"restore", L"Вернуть оригинал", false, true});
         model.showProgress = true;
-        const blueward::ui::Layout layout = blueward::ui::ComputeLayout(model, 900.0f, 620.0f);
+        const blueward::ui::Layout layout = blueward::ui::ComputeLayout(model, 900.0f, 660.0f);
         CHECK(layout.buttons.size() == 2);
         if (layout.buttons.size() == 2) {
             CHECK(layout.buttons[0].rect.w > 100.0f);
@@ -336,7 +336,7 @@ void RunPageTests() {
             CHECK(layout.progress.h > 0.0f);
             CHECK(layout.card.Contains(layout.buttons[0].rect.x + 1, layout.buttons[0].rect.y + 1));
         }
-        const blueward::ui::Layout minimumLayout = blueward::ui::ComputeLayout(model, 760.0f, 520.0f);
+        const blueward::ui::Layout minimumLayout = blueward::ui::ComputeLayout(model, 760.0f, 660.0f);
         CHECK(minimumLayout.card.w <= 760.0f);
         CHECK(minimumLayout.card.x >= 0.0f);
     }
@@ -362,7 +362,7 @@ void RunPageTests() {
         CHECK(previous && previous->label == L"Вернуть предыдущую версию");
         CHECK(previous && previous->enabled && !previous->primary);
         CHECK(model.buttons.size() == 4);
-        const blueward::ui::Layout layout = blueward::ui::ComputeLayout(model, 760.0f, 520.0f);
+        const blueward::ui::Layout layout = blueward::ui::ComputeLayout(model, 760.0f, 660.0f);
         const blueward::ui::PlacedButton* play = FindPlaced(layout, L"play");
         const blueward::ui::PlacedButton* placed = FindPlaced(layout, L"previous");
         CHECK(play != nullptr && placed != nullptr);
@@ -387,7 +387,7 @@ void RunPageTests() {
         const blueward::ui::UiModel failed = blueward::ui::BuildMain(view);
         CHECK(Find(failed, L"previous") == nullptr);
         CHECK(Find(failed, L"retry") != nullptr);
-        CHECK(failed.buttons.size() == 5);
+        CHECK(failed.buttons.size() == 6);
     }
     {
         // A previous version beside an offered update keeps the update primary and on top.
@@ -406,12 +406,180 @@ void RunPageTests() {
         const blueward::ui::UiButton* install = Find(model, L"install");
         CHECK(install && install->primary && install->enabled);
         CHECK(Find(model, L"previous") != nullptr);
-        const blueward::ui::Layout layout = blueward::ui::ComputeLayout(model, 1100.0f, 720.0f);
+        const blueward::ui::Layout layout = blueward::ui::ComputeLayout(model, 1100.0f, 820.0f);
         const blueward::ui::PlacedButton* play = FindPlaced(layout, L"play");
         CHECK(play != nullptr);
         if (play) CHECK(play->rect.w == layout.card.w - 56.0f);
         const blueward::ui::PlacedButton* placedInstall = FindPlaced(layout, L"install");
         CHECK(placedInstall != nullptr);
         if (placedInstall) CHECK(!placedInstall->primary || placedInstall->rect.w < layout.card.w - 56.0f);
+    }
+    {
+        // The action state machine: status text, cancellation, retry target and Esc intent.
+        using blueward::ui::Action;
+        using blueward::ui::EscapeIntent;
+        using blueward::ui::Job;
+        CHECK(blueward::ui::ActionStatus(Action::Install) == blueward::msg::FromUtf8(blueward::msg::kPreflight));
+        CHECK(blueward::ui::ActionStatus(Action::Restore) == blueward::msg::FromUtf8(blueward::msg::kRestoring));
+        CHECK(blueward::ui::ActionStatus(Action::Previous) == blueward::msg::FromUtf8(blueward::msg::kRestoringPrevious));
+        CHECK(blueward::ui::ActionStatus(Action::SelfUpdate) == blueward::msg::FromUtf8(blueward::msg::kSelfChecking));
+        CHECK(blueward::ui::ActionStatus(Action::Launcher) == blueward::msg::FromUtf8(blueward::msg::kLauncherPatching));
+        CHECK(blueward::ui::ActionStatus(Action::CheckFeed) == blueward::msg::FromUtf8(blueward::msg::kChecking));
+        CHECK(!blueward::ui::ActionStatus(Action::Install).empty());
+        CHECK(blueward::ui::ActionStatus(Action::None).empty());
+
+        CHECK(blueward::ui::JobCancellable(Job::Checking));
+        CHECK(blueward::ui::JobCancellable(Job::Installing));
+        CHECK(blueward::ui::JobCancellable(Job::Updating));
+        CHECK(!blueward::ui::JobCancellable(Job::Restoring));
+        CHECK(!blueward::ui::JobCancellable(Job::Launcher));
+        CHECK(!blueward::ui::JobCancellable(Job::None));
+
+        CHECK(blueward::ui::ActionFromError(L"E_LAUNCHER_VERSION") == Action::Launcher);
+        CHECK(blueward::ui::ActionFromError(L"E_LAUNCHER_RESTORE") == Action::Launcher);
+        CHECK(blueward::ui::ActionFromError(L"E_PREVIOUS_SNAPSHOT") == Action::Previous);
+        CHECK(blueward::ui::ActionFromError(L"E_RESTORE_PARTIAL") == Action::Restore);
+        CHECK(blueward::ui::ActionFromError(L"E_SELFUPDATE_DOWNLOAD") == Action::SelfUpdate);
+        CHECK(blueward::ui::ActionFromError(L"E_ROLLBACK") == Action::Recover);
+        CHECK(blueward::ui::ActionFromError(L"E_FEED") == Action::CheckFeed);
+        CHECK(blueward::ui::ActionFromError(L"E_NET") == Action::Install);
+
+        CHECK(blueward::ui::EscapeAction(blueward::ui::Page::Main, Job::None) == EscapeIntent::Close);
+        CHECK(blueward::ui::EscapeAction(blueward::ui::Page::Settings, Job::None) == EscapeIntent::Back);
+        CHECK(blueward::ui::EscapeAction(blueward::ui::Page::Main, Job::Installing) == EscapeIntent::Cancel);
+        CHECK(blueward::ui::EscapeAction(blueward::ui::Page::Main, Job::Updating) == EscapeIntent::Cancel);
+        CHECK(blueward::ui::EscapeAction(blueward::ui::Page::Main, Job::Restoring) == EscapeIntent::Ignore);
+        CHECK(blueward::ui::EscapeAction(blueward::ui::Page::Main, Job::Launcher) == EscapeIntent::Ignore);
+
+        const std::wstring success = blueward::msg::Installed(L"2026.12.04-2", L"2026-12-04T13:45:00Z");
+        CHECK(success == L"Готово: перевод 2026.12.04-2 установлен · 04.12.2026 13:45 UTC");
+        CHECK(success.find(L"2026.12.04-2") != std::wstring::npos);
+        CHECK(blueward::msg::Installed(L"x", L"") == L"Готово: перевод x установлен");
+        CHECK(blueward::msg::HumanUtc(L"not-a-date") == L"not-a-date");
+    }
+    {
+        // Busy: only "Отмена" remains, enabled exactly when the worker honours the cancel flag.
+        blueward::ui::AppView view;
+        view.hasGame = true;
+        view.installed = true;
+        view.installedVersion = L"2026.12.04-2";
+        view.localState = blueward::LocalState::Installed;
+        view.canInstall = true;
+        for (const blueward::ui::Job job : {blueward::ui::Job::Checking, blueward::ui::Job::Installing, blueward::ui::Job::Restoring,
+                                            blueward::ui::Job::Updating, blueward::ui::Job::Launcher}) {
+            view.job = job;
+            view.status = blueward::ui::ActionStatus(blueward::ui::Action::Install);
+            const blueward::ui::UiModel model = blueward::ui::BuildMain(view);
+            CHECK(model.status == view.status);
+            CHECK(model.buttons.size() == 1);
+            const blueward::ui::UiButton* cancel = Find(model, L"cancel");
+            CHECK(cancel != nullptr);
+            CHECK(cancel && cancel->primary);
+            CHECK(cancel && cancel->enabled == blueward::ui::JobCancellable(job));
+            CHECK(Find(model, L"install") == nullptr);
+            CHECK(Find(model, L"play") == nullptr);
+            CHECK(Find(model, L"restore") == nullptr);
+            CHECK(Find(model, L"retry") == nullptr);
+            CHECK(model.showProgress == (job == blueward::ui::Job::Checking || job == blueward::ui::Job::Installing ||
+                                         job == blueward::ui::Job::Updating));
+            const blueward::ui::Layout layout = blueward::ui::ComputeLayout(model, 760.0f, 660.0f);
+            CHECK(layout.buttons.size() == 1);
+            CHECK(layout.message.h >= 200.0f);
+            if (model.showProgress) CHECK(layout.progress.h == 6.0f);
+        }
+    }
+    {
+        // The worst idle error card: five rows and eight buttons at the minimum and default size.
+        blueward::ui::AppView view;
+        view.hasGame = true;
+        view.gamePath = L"D:\\YostarGames\\AZUPRO_JP";
+        view.gameVersion = L"1.0.2";
+        view.resourceRevision = L"3273853";
+        view.localState = blueward::LocalState::Installed;
+        view.canInstall = true;
+        view.installed = true;
+        view.installedVersion = L"2026.12.04-2";
+        view.installedAt = L"2026-12-04T13:45:00Z";
+        view.updateAvailable = true;
+        view.latestPatch = L"2026.12.04-2";
+        view.launcherUpdate = true;
+        view.latestLauncher = L"0.1.12";
+        view.launcherFound = true;
+        view.launcherState = blueward::OfficialLauncherState::Patched;
+        view.error = L"Не удалось скачать перевод: сервер вернул HTTP 503. Повторите позже.\n"
+                     L"Дополнительная строка с подробностями для проверки переноса и высоты панели.";
+        view.errorCode = L"E_NET";
+        const blueward::ui::UiModel model = blueward::ui::BuildMain(view);
+        CHECK(model.buttons.size() == 8);
+        CHECK(Find(model, L"copy") != nullptr);
+        CHECK(Find(model, L"details") != nullptr);
+        CHECK(Find(model, L"retry") != nullptr);
+        CHECK(model.error == view.error);
+        CHECK(model.errorCode == L"E_NET");
+
+        const auto checkGeometry = [&](float w, float h) {
+            const blueward::ui::Layout layout = blueward::ui::ComputeLayout(model, w, h);
+            CHECK(layout.message.h >= 60.0f);
+            CHECK(layout.message.y >= layout.contentBottom);
+            CHECK(layout.message.w > 300.0f);
+            CHECK(!layout.rows.empty());
+            CHECK(layout.rows.back().rect.y + layout.rows.back().rect.h <= layout.message.y + 0.01f);
+            for (const blueward::ui::PlacedButton& button : layout.buttons) {
+                CHECK(!Overlaps(layout.message, button.rect));
+                CHECK(layout.card.Contains(button.rect.x + 1.0f, button.rect.y + 1.0f));
+                CHECK(button.rect.x + button.rect.w <= layout.card.x + layout.card.w + 0.01f);
+                CHECK(button.rect.y + button.rect.h <= layout.card.y + layout.card.h + 0.01f);
+                for (const blueward::ui::PlacedButton& other : layout.buttons) {
+                    if (&button == &other) continue;
+                    CHECK(!Overlaps(button.rect, other.rect));
+                }
+            }
+        };
+        checkGeometry(760.0f, 660.0f);   // minimum DIP size, also the 150 % DPI minimum
+        checkGeometry(900.0f, 660.0f);   // default
+        checkGeometry(1100.0f, 820.0f);  // non-compact card
+        CHECK(blueward::ui::WindowTitle(model).find(L"BLUEWARD") == 0);
+        CHECK(blueward::ui::WindowTitle(model).find(L"ошибка") != std::wstring::npos);
+    }
+    {
+        // Error retention and the repeat path: the error survives a state refresh, the action text
+        // stays in the model, and a later success restores the normal Play-first button set.
+        blueward::ui::AppView view;
+        view.hasGame = true;
+        view.localState = blueward::LocalState::Installed;
+        view.installed = true;
+        view.installedVersion = L"2026.12.01-1";
+        view.canInstall = true;
+        view.job = blueward::ui::Job::None;
+        view.status.clear();
+        view.error = L"Снимок предыдущей версии повреждён.";
+        view.errorCode = L"E_PREVIOUS_SNAPSHOT";
+        const blueward::ui::UiModel failed = blueward::ui::BuildMain(view);
+        CHECK(failed.error == view.error);
+        CHECK(failed.status.empty());
+        CHECK(Find(failed, L"retry") != nullptr);
+        CHECK(Find(failed, L"details") != nullptr);
+        CHECK(Find(failed, L"copy") != nullptr);
+        CHECK(blueward::ui::WindowTitle(failed).find(view.error.substr(0, 12)) != std::wstring::npos);
+
+        view.error.clear();
+        view.errorCode.clear();
+        view.result = blueward::msg::Installed(L"2026.12.04-2", L"2026-12-04T13:45:00Z");
+        const blueward::ui::UiModel success = blueward::ui::BuildMain(view);
+        CHECK(success.status == view.result);
+        CHECK(success.success);
+        CHECK(success.error.empty());
+        CHECK(Find(success, L"retry") == nullptr);
+        CHECK(Find(success, L"details") == nullptr);
+        const blueward::ui::UiButton* play = Find(success, L"play");
+        CHECK(play && play->enabled && play->primary);
+        const blueward::ui::Layout layout = blueward::ui::ComputeLayout(success, 900.0f, 660.0f);
+        const blueward::ui::PlacedButton* placedPlay = FindPlaced(layout, L"play");
+        CHECK(placedPlay != nullptr);
+        if (placedPlay) CHECK(placedPlay->enabled);
+        CHECK(blueward::ui::WindowTitle(success) == L"BLUEWARD — " + view.result);
+
+        blueward::ui::UiModel bare;
+        CHECK(blueward::ui::WindowTitle(bare) == L"BLUEWARD");
     }
 }

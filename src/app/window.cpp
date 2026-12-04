@@ -49,8 +49,11 @@ bool LauncherWindow::Create(HINSTANCE instance, App& app, int width, int height)
     if (config.window.valid) {
         RECT workArea{};
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &workArea, 0);
-        const int windowWidth = std::max(760, std::min(config.window.w, static_cast<int>(workArea.right - workArea.left)));
-        const int windowHeight = std::max(520, std::min(config.window.h, static_cast<int>(workArea.bottom - workArea.top)));
+        const float systemScale = static_cast<float>(GetDpiForSystem()) / 96.0f;
+        const int minWidth = static_cast<int>(theme::kMinWidth * systemScale);
+        const int minHeight = static_cast<int>(theme::kMinHeight * systemScale);
+        const int windowWidth = std::min(std::max(minWidth, config.window.w), static_cast<int>(workArea.right - workArea.left));
+        const int windowHeight = std::min(std::max(minHeight, config.window.h), static_cast<int>(workArea.bottom - workArea.top));
         int windowX = std::max<int>(workArea.left, std::min<int>(config.window.x, static_cast<int>(workArea.right) - windowWidth));
         int windowY = std::max<int>(workArea.top, std::min<int>(config.window.y, static_cast<int>(workArea.bottom) - windowHeight));
         SetWindowPos(hwnd_, nullptr, windowX, windowY, windowWidth, windowHeight, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -129,6 +132,11 @@ void LauncherWindow::Frame() {
     const ui::AppView& view = app_->View();
     page_ = view.page;
     const ui::UiModel model = page_ == ui::Page::Settings ? ui::BuildSettings(view) : ui::BuildMain(view);
+    const std::wstring title = ui::WindowTitle(model);
+    if (title != lastTitle_) {
+        lastTitle_ = title;
+        SetWindowTextW(hwnd_, title.c_str());
+    }
     layout_ = ui::ComputeLayout(model, width_, height_);
     const float dpi = Scale() * 96.0f;
     const bool visible = renderer_.Render(model, width_, height_, dpi, hover_, focusId());
@@ -159,6 +167,14 @@ std::wstring LauncherWindow::focusId() const {
     return ids[static_cast<std::size_t>(focusIndex_) % ids.size()];
 }
 
+std::wstring LauncherWindow::FullErrorText() const {
+    const ui::AppView& view = app_->View();
+    std::wstring text = view.error;
+    if (!view.errorCode.empty()) text = L"[" + view.errorCode + L"] " + text;
+    text += L"\n\nЖурнал: " + app_->LogPath();
+    return text;
+}
+
 void LauncherWindow::CopyToClipboard(const std::wstring& text) {
     if (!OpenClipboard(hwnd_)) return;
     EmptyClipboard();
@@ -173,6 +189,12 @@ void LauncherWindow::CopyToClipboard(const std::wstring& text) {
         }
     }
     CloseClipboard();
+}
+
+void LauncherWindow::ShowErrorDetails() {
+    const std::wstring text = FullErrorText();
+    if (text.empty()) return;
+    MessageBoxW(hwnd_, text.c_str(), L"BLUEWARD — ошибка", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
 }
 
 void LauncherWindow::Activate(const std::wstring& id) {
@@ -196,17 +218,9 @@ void LauncherWindow::Activate(const std::wstring& id) {
     else if (id == L"back") app_->SetPage(ui::Page::Main);
     else if (id == L"recover") app_->RecoverUnfinished();
     else if (id == L"launcher") app_->LauncherAction();
-    else if (id == L"retry") {
-        if (view.errorCode.find(L"LAUNCHER") != std::wstring::npos) app_->LauncherAction();
-        else if (view.errorCode.find(L"PREVIOUS") != std::wstring::npos) app_->StartRestorePrevious();
-        else if (view.errorCode.find(L"RESTORE") != std::wstring::npos) app_->StartRestore();
-        else app_->StartInstall();
-    } else if (id == L"copy") {
-        std::wstring text = view.error;
-        if (!view.errorCode.empty()) text = L"[" + view.errorCode + L"] " + text;
-        text += L"\n" + app_->LogPath();
-        CopyToClipboard(text);
-    }
+    else if (id == L"retry") app_->RetryLastAction();
+    else if (id == L"details") ShowErrorDetails();
+    else if (id == L"copy") CopyToClipboard(FullErrorText());
     Invalidate();
 }
 
@@ -373,8 +387,16 @@ LRESULT LauncherWindow::Handle(UINT msg, WPARAM wp, LPARAM lp) {
         }
         case WM_KEYDOWN:
             if (wp == VK_ESCAPE) {
-                if (app_->View().page == ui::Page::Settings) app_->SetPage(ui::Page::Main);
-                else DestroyWindow(hwnd_);
+                switch (ui::EscapeAction(app_->View().page, app_->View().job)) {
+                    case ui::EscapeIntent::Cancel: app_->CancelJob(); break;
+                    case ui::EscapeIntent::Back: app_->SetPage(ui::Page::Main); break;
+                    case ui::EscapeIntent::Close: DestroyWindow(hwnd_); break;
+                    case ui::EscapeIntent::Ignore: break;
+                }
+                return 0;
+            }
+            if (wp == 'C' && (GetKeyState(VK_CONTROL) & 0x8000) && !app_->View().error.empty()) {
+                CopyToClipboard(FullErrorText());
                 return 0;
             }
             if (wp == VK_TAB) {

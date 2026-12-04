@@ -183,27 +183,51 @@ void App::SetError(const std::wstring& text) {
     view_.error = text;
     view_.errorCode.clear();
     view_.status.clear();
+    view_.result.clear();
     LogError(text);
 }
 
 void App::ClearError() {
     view_.error.clear();
     view_.errorCode.clear();
+    view_.result.clear();
 }
 
 void App::PollProgress() {
     if (!busy_) return;
+    if (cancel_.load()) {
+        view_.status = L"Отмена…";
+        return;
+    }
+    const int phase = phase_.load();
+    const unsigned long long done = done_.load(), total = total_.load();
     if (view_.job == ui::Job::Installing || view_.job == ui::Job::Checking) {
-        const int phase = phase_.load();
-        view_.status = PhaseStatus(phase);
-        const unsigned long long done = done_.load(), total = total_.load();
         view_.progress = total > 0 ? static_cast<double>(done) / static_cast<double>(total) : 0.0;
+        view_.status = PhaseStatus(phase);
+        if (phase == static_cast<int>(InstallPhase::Downloading) || phase == static_cast<int>(InstallPhase::Verifying) ||
+            (total > 0 && (phase == static_cast<int>(InstallPhase::Extracting) || phase == static_cast<int>(InstallPhase::Installing)))) {
+            view_.status += L" " + ui::FormatPercent(view_.progress);
+        }
+    } else if (view_.job == ui::Job::Updating) {
+        view_.progress = total > 0 ? static_cast<double>(done) / static_cast<double>(total) : 0.0;
+        switch (static_cast<InstallPhase>(phase)) {
+            case InstallPhase::Downloading:
+                view_.status = msg::FromUtf8(msg::kSelfDownloading) + L" " + ui::FormatPercent(view_.progress);
+                break;
+            case InstallPhase::Verifying:
+                view_.status = msg::FromUtf8(msg::kSelfVerifying) + L" " + ui::FormatPercent(view_.progress);
+                break;
+            default:
+                view_.status = msg::FromUtf8(msg::kSelfChecking);
+                break;
+        }
     }
 }
 
 void App::TakeJobResult(JobResult* result) {
     if (!result) return;
     const bool quit = result->quit;
+    const ui::Action action = lastAction_;
     busy_ = false;
     cancel_ = false;
     view_.job = ui::Job::None;
@@ -217,19 +241,28 @@ void App::TakeJobResult(JobResult* result) {
         view_.latestPatch.clear();
         view_.updateAvailable = false;
         view_.status = result->message;
+        view_.result = result->message;
         view_.error.clear();
         view_.errorCode.clear();
+        lastFailedAction_ = ui::Action::None;
     } else if (!result->message.empty()) {
         if (result->ok) {
             view_.status = result->message;
+            view_.result = result->message;
             view_.error.clear();
             view_.errorCode.clear();
+            lastFailedAction_ = ui::Action::None;
         } else {
             view_.error = result->message;
             view_.errorCode = Widen(result->code);
             view_.status.clear();
+            view_.result.clear();
+            lastFailedAction_ = action == ui::Action::None ? ui::ActionFromError(view_.errorCode) : action;
         }
+    } else if (result->ok) {
+        lastFailedAction_ = ui::Action::None;
     }
+    lastAction_ = ui::Action::None;
     if (result->refresh) {
         view_.unfinished = false;
         RefreshState();
@@ -243,6 +276,11 @@ void App::TakeCheckResult() {
     std::lock_guard lock(checkLock_);
     view_.feedChecking = false;
     if (checkOk_) {
+        if (lastFailedAction_ == ui::Action::CheckFeed) {
+            view_.error.clear();
+            view_.errorCode.clear();
+            view_.status.clear();
+        }
         view_.feedChecked = true;
         if (checkFeed_.launcherKnown) {
             view_.latestLauncher = Widen(checkFeed_.launcher.version);
@@ -273,23 +311,31 @@ void App::TakeCheckResult() {
     } else if (announceCheck_) {
         view_.error = checkError_.empty() ? L"Не удалось проверить обновления." : checkError_;
         view_.errorCode = L"E_NET";
+        view_.status.clear();
+        view_.result.clear();
+        lastFailedAction_ = ui::Action::CheckFeed;
     }
+    if (checkOk_ && lastFailedAction_ == ui::Action::CheckFeed) lastFailedAction_ = ui::Action::None;
     if (window_) window_->Invalidate();
 }
 
 void App::StartInstall() {
     if (busy_) return;
+    lastAction_ = ui::Action::Install;
     if (!IsGameDir(config_.gamePath)) {
+        lastFailedAction_ = lastAction_;
         SetError(msg::FromUtf8(msg::kGameInvalid));
         if (window_) window_->Invalidate();
         return;
     }
     if (view_.localState == LocalState::NeedsGameUpdate) {
+        lastFailedAction_ = lastAction_;
         const std::wstring text = msg::FromUtf8(msg::kNeedsGameUpdate) +
                                   (view_.gateDetail.empty() ? std::wstring() : L" " + view_.gateDetail);
         view_.error = text;
         view_.errorCode = view_.gateCode.empty() ? L"E_VERSION_BEFORE" : view_.gateCode;
         view_.status = msg::FromUtf8(msg::kNeedsGameUpdate);
+        view_.result.clear();
         LogWarn(text);
         if (window_) window_->Invalidate();
         return;
@@ -301,7 +347,7 @@ void App::StartInstall() {
     done_ = 0;
     total_ = 0;
     view_.job = ui::Job::Checking;
-    view_.status = msg::FromUtf8(msg::kChecking);
+    view_.status = ui::ActionStatus(ui::Action::Install);
     view_.progress = 0.0;
     ClearError();
     const std::wstring gameDir = config_.gamePath;
@@ -417,7 +463,9 @@ void App::StartInstall() {
 
 void App::StartRestore() {
     if (busy_) return;
+    lastAction_ = ui::Action::Restore;
     if (GameProcessesRunning(IsProcessRunning)) {
+        lastFailedAction_ = lastAction_;
         SetError(msg::FromUtf8(IsProcessRunning(kGameLauncherExe) ? msg::kLauncherRunning : msg::kGameRunning));
         if (window_) window_->Invalidate();
         return;
@@ -426,7 +474,7 @@ void App::StartRestore() {
     busy_ = true;
     cancel_ = false;
     view_.job = ui::Job::Restoring;
-    view_.status = msg::FromUtf8(msg::kRestoring);
+    view_.status = ui::ActionStatus(ui::Action::Restore);
     view_.progress = 0.0;
     ClearError();
     const std::wstring gameDir = config_.gamePath;
@@ -450,7 +498,9 @@ void App::StartRestore() {
 
 void App::StartRestorePrevious() {
     if (busy_) return;
+    lastAction_ = ui::Action::Previous;
     if (GameProcessesRunning(IsProcessRunning)) {
+        lastFailedAction_ = lastAction_;
         SetError(msg::FromUtf8(IsProcessRunning(kGameLauncherExe) ? msg::kLauncherRunning : msg::kGameRunning));
         if (window_) window_->Invalidate();
         return;
@@ -459,7 +509,7 @@ void App::StartRestorePrevious() {
     busy_ = true;
     cancel_ = false;
     view_.job = ui::Job::Restoring;
-    view_.status = msg::FromUtf8(msg::kRestoringPrevious);
+    view_.status = ui::ActionStatus(ui::Action::Previous);
     view_.progress = 0.0;
     ClearError();
     const std::wstring gameDir = config_.gamePath;
@@ -485,11 +535,12 @@ void App::StartRestorePrevious() {
 
 void App::RecoverUnfinished() {
     if (busy_) return;
+    lastAction_ = ui::Action::Recover;
     if (worker_.joinable()) worker_.join();
     busy_ = true;
     cancel_ = false;
     view_.job = ui::Job::Restoring;
-    view_.status = msg::FromUtf8(msg::kRollingBack);
+    view_.status = ui::ActionStatus(ui::Action::Recover);
     ClearError();
     const std::wstring gameDir = config_.gamePath;
     worker_ = std::thread([this, gameDir] {
@@ -515,7 +566,9 @@ void App::LauncherAction() { StartLauncherJob(view_.launcherOwned); }
 
 void App::StartLauncherJob(bool restore) {
     if (busy_) return;
+    lastAction_ = ui::Action::Launcher;
     if (!view_.launcherFound) {
+        lastFailedAction_ = lastAction_;
         SetError(msg::FromUtf8(msg::kLauncherNotFound));
         if (window_) window_->Invalidate();
         return;
@@ -524,7 +577,7 @@ void App::StartLauncherJob(bool restore) {
     busy_ = true;
     cancel_ = false;
     view_.job = ui::Job::Launcher;
-    view_.status = msg::FromUtf8(restore ? msg::kLauncherRestoring : msg::kLauncherPatching);
+    view_.status = restore ? msg::FromUtf8(msg::kLauncherRestoring) : ui::ActionStatus(ui::Action::Launcher);
     view_.progress = 0.0;
     ClearError();
     const OfficialLauncher launcher = launcher_;
@@ -560,11 +613,15 @@ void App::StartLauncherJob(bool restore) {
 
 void App::StartSelfUpdate() {
     if (busy_) return;
+    lastAction_ = ui::Action::SelfUpdate;
     if (worker_.joinable()) worker_.join();
     busy_ = true;
     cancel_ = false;
+    phase_ = static_cast<int>(InstallPhase::Checking);
+    done_ = 0;
+    total_ = 0;
     view_.job = ui::Job::Updating;
-    view_.status = msg::FromUtf8(msg::kSelfChecking);
+    view_.status = ui::ActionStatus(ui::Action::SelfUpdate);
     view_.progress = 0.0;
     ClearError();
     worker_ = std::thread([this] {
@@ -648,6 +705,11 @@ void App::StartSelfUpdate() {
 void App::CheckFeed(bool announce) {
     if (checkBusy_.exchange(true)) return;
     if (checkThread_.joinable()) checkThread_.join();
+    if (announce) {
+        view_.error.clear();
+        view_.errorCode.clear();
+        view_.result.clear();
+    }
     {
         std::lock_guard lock(checkLock_);
         announceCheck_ = announce;
@@ -678,6 +740,23 @@ void App::CancelJob() {
     if (window_) window_->Invalidate();
 }
 
+void App::RetryLastAction() {
+    if (busy_) return;
+    ui::Action action = lastFailedAction_;
+    if (action == ui::Action::None) action = ui::ActionFromError(view_.errorCode);
+    switch (action) {
+        case ui::Action::Restore: StartRestore(); break;
+        case ui::Action::Previous: StartRestorePrevious(); break;
+        case ui::Action::Recover: RecoverUnfinished(); break;
+        case ui::Action::Launcher: LauncherAction(); break;
+        case ui::Action::SelfUpdate: StartSelfUpdate(); break;
+        case ui::Action::CheckFeed: CheckFeed(true); break;
+        case ui::Action::Play: StartGame(); break;
+        case ui::Action::Install:
+        case ui::Action::None: StartInstall(); break;
+    }
+}
+
 void App::SaveSettings() {
     std::string error;
     if (!SaveConfig(DefaultConfigPath(), config_, error)) LogError(L"не удалось сохранить настройки: " + Widen(error));
@@ -692,6 +771,7 @@ void App::SetGamePath(const std::wstring& path) {
     view_.requiredRevision.clear();
     view_.latestPatch.clear();
     view_.updateAvailable = false;
+    view_.result.clear();
     SaveSettings();
     RefreshState();
     LogInfo(L"папка игры: " + path);
@@ -732,13 +812,16 @@ void App::OpenGameFolder() {
 
 void App::StartGame() {
     if (busy_) return;
+    lastAction_ = ui::Action::Play;
     if (!IsGameDir(config_.gamePath)) {
+        lastFailedAction_ = lastAction_;
         SetError(L"Папка игры не найдена.");
         if (window_) window_->Invalidate();
         return;
     }
     const std::wstring exe = config_.gamePath + L"\\" + kGameExe;
     if (GetFileAttributesW(exe.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        lastFailedAction_ = lastAction_;
         SetError(L"В папке игры нет AzurPromiliaJP.exe.");
         if (window_) window_->Invalidate();
         return;
@@ -753,12 +836,15 @@ void App::StartGame() {
     info.lpDirectory = config_.gamePath.c_str();
     info.nShow = SW_SHOWNORMAL;
     if (!ShellExecuteExW(&info)) {
+        lastFailedAction_ = lastAction_;
         SetError(L"Не удалось запустить игру.");
         if (window_) window_->Invalidate();
         return;
     }
     if (info.hProcess) CloseHandle(info.hProcess);
     view_.status = L"Игра запускается";
+    view_.result = view_.status;
+    lastFailedAction_ = ui::Action::None;
     LogInfo(L"запуск игры: " + exe);
     if (window_) window_->Invalidate();
 }

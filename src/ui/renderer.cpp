@@ -350,9 +350,28 @@ void Renderer::DrawCard(const UiModel& model, const Layout& layout, float dpi, c
         }
     }
 
-    float buttonTop = layout.card.y + layout.card.h - 24.0f;
-    for (const PlacedButton& button : layout.buttons) buttonTop = std::min(buttonTop, button.rect.y);
-    if (model.showProgress) {
+    if (!model.error.empty() && layout.message.h > 0.0f) {
+        brush_->SetColor(WithAlpha(theme::kDanger, 0.10f));
+        ctx_->FillRoundedRectangle(Rounded(layout.message, 10.0f), brush_.Get());
+        brush_->SetColor(WithAlpha(theme::kDanger, 0.55f));
+        ctx_->DrawRoundedRectangle(Rounded(layout.message, 10.0f), brush_.Get(), 1.0f);
+        std::wstring text = model.error;
+        if (!model.errorCode.empty()) text = L"[" + model.errorCode + L"] " + text;
+        DrawText(text, wrap_.Get(), {layout.message.x + 10, layout.message.y + 8, layout.message.w - 20, layout.message.h - 16},
+                 theme::kDanger);
+    } else if (!model.status.empty() && layout.message.h > 0.0f) {
+        // The status line keeps its own rows above the progress bar; it is never drawn over a button.
+        const bool success = model.success || model.status.rfind(L"Готово", 0) == 0;
+        const D2D1_COLOR_F color = success ? theme::kOk : (model.showProgress ? theme::kText : WithAlpha(theme::kMuted, 0.95f));
+        Rect textRect = {layout.message.x, layout.message.y + 4, layout.message.w, layout.message.h - 4};
+        if (model.showProgress && layout.progress.h > 0.0f) {
+            // Keep the phase text next to the bar it describes instead of at the top of a tall panel.
+            textRect = {layout.message.x, layout.progress.y - 24.0f, layout.message.w, 20.0f};
+        }
+        DrawText(model.status, wrap_.Get(), textRect, color);
+    }
+
+    if (model.showProgress && layout.progress.w > 0.0f && layout.progress.h > 0.0f) {
         brush_->SetColor(WithAlpha(theme::kPanelRaised, 0.95f));
         ctx_->FillRoundedRectangle(Rounded(layout.progress, 3.0f), brush_.Get());
         if (model.progress > 0.0) {
@@ -362,20 +381,6 @@ void Renderer::DrawCard(const UiModel& model, const Layout& layout, float dpi, c
             brush_->SetColor(theme::kAccent);
             ctx_->FillRoundedRectangle(Rounded(fill, 3.0f), brush_.Get());
         }
-        DrawText(model.status, tiny_.Get(), {layout.progress.x, layout.progress.y - 20, layout.progress.w - 80, 16},
-                 WithAlpha(theme::kMuted, 0.95f));
-        DrawText(model.percent, tiny_.Get(), {layout.progress.x + layout.progress.w - 76, layout.progress.y - 20, 76, 16}, theme::kAccent,
-                 DWRITE_TEXT_ALIGNMENT_TRAILING);    }
-
-    const float messageTop = layout.contentBottom + 8.0f;
-    const float messageHeight = std::max(0.0f, buttonTop - messageTop - 12.0f);
-    if (!model.error.empty()) {
-        std::wstring text = model.error;
-        if (!model.errorCode.empty()) text = L"[" + model.errorCode + L"] " + text;
-        DrawText(text, wrap_.Get(), {layout.card.x + 28, messageTop, layout.card.w - 56, messageHeight}, theme::kDanger);
-    } else if (!model.status.empty()) {
-        DrawText(model.status, wrap_.Get(), {layout.card.x + 28, messageTop, layout.card.w - 56, messageHeight},
-                 WithAlpha(theme::kMuted, 0.95f));
     }
     if (!model.footer.empty())
         DrawText(model.footer, tiny_.Get(), {layout.card.x + 28, layout.card.y + layout.card.h - 18, layout.card.w - 56, 14},

@@ -15,6 +15,10 @@ enum class Page { Main, Settings };
 
 enum class Job { None, Checking, Installing, Restoring, Updating, Launcher };
 
+// The action a click started. App keeps the last one so "Повторить" can re-run exactly what
+// failed instead of guessing from an error-code substring.
+enum class Action { None, Install, Restore, Previous, Recover, Launcher, SelfUpdate, CheckFeed, Play };
+
 struct AppView {
     Page page = Page::Main;
     bool hasGame = false;
@@ -43,6 +47,9 @@ struct AppView {
     Job job = Job::None;
     double progress = 0.0;  // 0..1
     std::wstring status;
+    // Last successful action line. It survives RefreshState and is shown until the next action, so
+    // "Готово: перевод … установлен" is not replaced by the idle line on the same frame.
+    std::wstring result;
     std::wstring error;
     std::wstring errorCode;
     std::wstring telegram;
@@ -83,6 +90,7 @@ struct UiModel {
     double progress = 0.0;
     std::wstring percent;
     std::wstring status;
+    bool success = false;  // status is a successful action result, not an idle hint
     std::wstring error;
     std::wstring errorCode;
     std::wstring footer;
@@ -90,8 +98,23 @@ struct UiModel {
 };
 
 bool IsBusy(Job job);
+// Cancellation exists for a feed/check/install job and for the self-update download. Restore and
+// the official-launcher patch are not interruptible, so their "Отмена" stays disabled.
+bool JobCancellable(Job job);
 UiModel BuildMain(const AppView& view);
 UiModel BuildSettings(const AppView& view);
+
+// The status line a click shows before the worker reports its first phase.
+std::wstring ActionStatus(Action action);
+// Fallback for an error that outlived its action (for example a feed check from startup).
+Action ActionFromError(const std::wstring& errorCode);
+
+// Esc: close an idle main window, go back from settings, cancel a cancellable job, ignore the rest.
+enum class EscapeIntent { Close, Back, Cancel, Ignore };
+EscapeIntent EscapeAction(Page page, Job job);
+
+// Window title for the screen reader and the taskbar; carries the current status or the error.
+std::wstring WindowTitle(const UiModel& model);
 
 // "42 %" from 0.42; clamped to 0..100.
 std::wstring FormatPercent(double progress);
@@ -118,6 +141,9 @@ struct Layout {
     Rect card;
     Rect title;
     Rect progress;
+    // Dedicated status/error panel between the rows and the button grid. Its height is reserved
+    // before the grid is placed, so a message can never be drawn behind a button.
+    Rect message;
     std::vector<PlacedRow> rows;
     std::vector<PlacedButton> buttons;
     std::vector<PlacedButton> headerButtons;  // telegram, settings, minimize, close

@@ -57,6 +57,7 @@ public:
     void StartLauncherJob(bool restore);
     void CheckFeed(bool announce);
     void CancelJob();
+    void RetryLastAction();
     bool Busy() const { return busy_; }
 
     void PollProgress();  // UI thread: copy the worker's counters into the view
@@ -99,6 +100,10 @@ private:
     std::function<void()> releaseMutex_;
     std::function<bool()> reacquireMutex_;
     std::wstring lastGateDetail_;
+    // The action in flight and the last one that failed. Retry uses the exact action instead of
+    // inferring it from an error-code substring, so a failed restore repeats a restore.
+    ui::Action lastAction_ = ui::Action::None;
+    ui::Action lastFailedAction_ = ui::Action::None;
 
     std::thread worker_;
     std::thread checkThread_;

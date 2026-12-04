@@ -40,7 +40,9 @@ private:
     void UpdateSize();
     void OnJobDone(LPARAM lp);
     std::wstring focusId() const;
+    std::wstring FullErrorText() const;
     void CopyToClipboard(const std::wstring& text);
+    void ShowErrorDetails();
     void Activate(const std::wstring& id);
 
     HWND hwnd_ = nullptr;
@@ -49,6 +51,7 @@ private:
     ui::Layout layout_;
     ui::Page page_ = ui::Page::Main;
     std::wstring hover_;
+    std::wstring lastTitle_;
     float width_ = 1180.0f;
     float height_ = 720.0f;
     bool timerOn_ = false;

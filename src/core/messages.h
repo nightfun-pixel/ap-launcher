@@ -96,6 +96,19 @@ inline std::wstring RevisionUpdate(const std::wstring& revision) {
     return L"Сначала обновите игру до " + revision +
            L" — запустите игру и пройдите загрузку на первом экране. Файлы не изменены.";
 }
+// installed_at is written as UTC ISO-8601. The success line shows the same moment in a form a
+// person can read: 04.12.2026 13:45 UTC.
+inline std::wstring HumanUtc(const std::wstring& iso) {
+    if (iso.size() >= 16 && iso[4] == L'-' && iso[7] == L'-' && (iso[10] == L'T' || iso[10] == L' ')) {
+        return iso.substr(8, 2) + L"." + iso.substr(5, 2) + L"." + iso.substr(0, 4) + L" " + iso.substr(11, 5) + L" UTC";
+    }
+    return iso;
+}
+inline std::wstring Installed(const std::wstring& version, const std::wstring& installedAt) {
+    std::wstring text = L"Готово: перевод " + version + L" установлен";
+    if (!installedAt.empty()) text += L" · " + HumanUtc(installedAt);
+    return text;
+}
 // `resourcesPending`: the client has never downloaded resources, so the local revision is the
 // installed base and there is nothing to match yet. That is a different instruction from "no patch
 // for this revision".

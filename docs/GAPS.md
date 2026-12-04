@@ -2,7 +2,7 @@
 
 # Test gaps
 
-The test matrix uses T-001…T-139 case numbers; the delta path adds D-01…D-03, the previous-version path P-01…P-04 and the old-launcher path O-01…O-03. The CTest suite (`build\blueward_tests.exe`, 2046 checks at the time of this edit) automates the mechanical part. A second binary, `build\blueward_legacy_tests.exe` (51 checks), compiles the real 0.1.9 parser and feed from `tests/old/` and checks what an installed launcher does with today's documents. This page lists what neither automates, so a green run is not read as full coverage.
+The test matrix uses T-001…T-139 case numbers; the delta path adds D-01…D-03, the previous-version path P-01…P-04 and the old-launcher path O-01…O-03. The CTest suite (`build\blueward_tests.exe`, 2445 checks at the time of this edit) automates the mechanical part. A second binary, `build\blueward_legacy_tests.exe` (51 checks), compiles the real 0.1.9 parser and feed from `tests/old/` and checks what an installed launcher does with today's documents. This page lists what neither automates, so a green run is not read as full coverage.
 
 ## Covered headlessly
 
@@ -114,6 +114,17 @@ The button's mechanical part is automated; these still need a person:
 | L-04 | `Вернуть лаунчер` → the row turns `японский`, the launcher starts in Japanese; the SHA-256 equals the pre-patch copy. |
 | L-05 | Launcher updated by Yostar so `resources\app.asar` changed → the row says `изменён другим инструментом`; patch refuses with a stable code and writes nothing. |
 | L-06 | `C:\YostarGames` not writable for the current user → patch reports the write failure, the original archive is untouched. |
+
+## UI feedback checks
+
+The page model, status strings, cancellation flags, retry target and layout rectangles are covered headlessly by `tests/test_pages.cpp` (including 760x660, 900x660 and 1100x820). These still need a desktop:
+
+| Case | Expected |
+| --- | --- |
+| U-01 | Click `Обновить перевод`, `Вернуть оригинал`, `Вернуть лаунчер` or `Обновить BLUEWARD` → the status line changes on the same click, the action grid is replaced by one `Отмена`, enabled for install and self-update and disabled for restore and launcher patch. |
+| U-02 | Disable the network and click `Обновить перевод` → the error card is fully readable above the buttons at 100 %, 125 % and 150 % DPI and at the 760x660 minimum; `Показать полностью` shows all of it and `Скопировать ошибку`/Ctrl+C puts the code, text and log path on the clipboard. |
+| U-03 | With that error, `Повторить` repeats the install (not a different action); after a successful install the line reads `Готово: перевод <version> установлен · <date> <time> UTC` and `Играть` is enabled. |
+| U-04 | Enter activates the focused button, Tab/Shift+Tab moves focus, Esc cancels an install or self-update, does nothing during restore or launcher patch, and the window title carries the current status or error for a screen reader. |
 
 ## Hosting
 

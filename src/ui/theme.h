@@ -21,9 +21,12 @@ inline const D2D1_COLOR_F kOk = D2D1::ColorF(0x8FE3B0);
 
 inline constexpr float kHeaderHeight = 56.0f;
 inline constexpr float kMinWidth = 760.0f;
-inline constexpr float kMinHeight = 520.0f;
+// The card reserves a status/error panel between its rows and the button grid. 660 DIP is the
+// smallest height where five rows, four button rows and a readable message still fit; the 150 %
+// DPI minimum therefore stays 990 physical pixels tall.
+inline constexpr float kMinHeight = 660.0f;
 inline constexpr float kDefaultWidth = 900.0f;
-inline constexpr float kDefaultHeight = 620.0f;
+inline constexpr float kDefaultHeight = 660.0f;
 inline constexpr float kCardWidth = 480.0f;
 
 inline D2D1_COLOR_F Alpha(D2D1_COLOR_F color, float alpha) { return D2D1::ColorF(color.r, color.g, color.b, alpha); }
