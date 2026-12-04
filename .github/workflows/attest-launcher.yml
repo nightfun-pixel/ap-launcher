@@ -1,0 +1,212 @@
+name: Attest launcher
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Launcher version, for example 0.1.11"
+        required: true
+        type: string
+      sha256:
+        description: "SHA-256 of BLUEWARD.exe, 64 hex characters"
+        required: true
+        type: string
+      size:
+        description: "Size of BLUEWARD.exe in bytes"
+        required: true
+        type: string
+      commit:
+        description: "Source commit the launcher was built from"
+        required: true
+        type: string
+      release_tag:
+        description: "Optional release tag to download and cross-check, for example launcher-v0.1.11"
+        required: false
+        type: string
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  id-token: write
+  attestations: write
+
+concurrency:
+  group: attest-launcher-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PREDICATE_TYPE: https://blueward.tech/attestation/launcher/v1
+  WORKFLOW_PATH: .github/workflows/attest-launcher.yml
+
+jobs:
+  attest:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'release' && startsWith(github.event.release.tag_name, 'launcher-v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Resolve the subject
+        id: subject
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_SHA256: ${{ inputs.sha256 }}
+          INPUT_SIZE: ${{ inputs.size }}
+          INPUT_COMMIT: ${{ inputs.commit }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          EVENT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          version="${INPUT_VERSION:-}"
+          sha="${INPUT_SHA256:-}"
+          size="${INPUT_SIZE:-}"
+          commit="${INPUT_COMMIT:-}"
+          tag="${INPUT_RELEASE_TAG:-}"
+
+          if [[ "$GITHUB_EVENT_NAME" == "release" ]]; then
+            tag="$EVENT_TAG"
+            version="${tag#launcher-v}"
+            commit="$EVENT_SHA"
+            mkdir -p attest
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" \
+              --pattern BLUEWARD.exe --pattern manifest.json --dir attest --clobber
+            sha="$(sha256sum attest/BLUEWARD.exe | cut -d' ' -f1)"
+            size="$(stat -c%s attest/BLUEWARD.exe)"
+            manifest_sha="$(jq -r '.launcher.sha256' attest/manifest.json)"
+            manifest_size="$(jq -r '.launcher.size' attest/manifest.json)"
+            manifest_version="$(jq -r '.launcher.version' attest/manifest.json)"
+            [[ "$manifest_sha" == "$sha" ]] || { echo "manifest sha256 $manifest_sha != asset $sha"; exit 1; }
+            [[ "$manifest_size" == "$size" ]] || { echo "manifest size $manifest_size != asset $size"; exit 1; }
+            [[ "$manifest_version" == "$version" ]] || { echo "manifest version $manifest_version != tag version $version"; exit 1; }
+          elif [[ -n "$tag" ]]; then
+            mkdir -p attest
+            gh release download "$tag" --repo "$GITHUB_REPOSITORY" \
+              --pattern BLUEWARD.exe --dir attest --clobber
+            actual="$(sha256sum attest/BLUEWARD.exe | cut -d' ' -f1)"
+            actual_size="$(stat -c%s attest/BLUEWARD.exe)"
+            [[ "$actual" == "${sha,,}" ]] || { echo "released asset $actual != input $sha"; exit 1; }
+            [[ "$actual_size" == "$size" ]] || { echo "released size $actual_size != input $size"; exit 1; }
+          fi
+
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "bad version: $version"; exit 1; }
+          [[ "$sha" =~ ^[0-9a-fA-F]{64}$ ]] || { echo "bad sha256: $sha"; exit 1; }
+          sha="${sha,,}"
+          [[ "$size" =~ ^[0-9]+$ ]] || { echo "bad size: $size"; exit 1; }
+          [[ "$commit" =~ ^[0-9a-fA-F]{7,40}$ ]] || { echo "bad commit: $commit"; exit 1; }
+
+          {
+            echo "version=$version"
+            echo "sha256=$sha"
+            echo "size=$size"
+            echo "commit=$commit"
+            echo "release_tag=$tag"
+          } >> "$GITHUB_OUTPUT"
+          if [[ -f attest/BLUEWARD.exe ]]; then
+            echo "file=attest/BLUEWARD.exe" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Write the predicate
+        env:
+          VERSION: ${{ steps.subject.outputs.version }}
+          SHA256: ${{ steps.subject.outputs.sha256 }}
+          SIZE: ${{ steps.subject.outputs.size }}
+          COMMIT: ${{ steps.subject.outputs.commit }}
+          RELEASE_TAG: ${{ steps.subject.outputs.release_tag }}
+        run: |
+          set -euo pipefail
+          jq -n \
+            --arg version "$VERSION" \
+            --arg sha256 "$SHA256" \
+            --arg size "$SIZE" \
+            --arg commit "$COMMIT" \
+            --arg tag "$RELEASE_TAG" \
+            --arg repo "$GITHUB_REPOSITORY" \
+            '{
+              project: "BLUEWARD",
+              component: "launcher",
+              version: $version,
+              file: "BLUEWARD.exe",
+              sha256: $sha256,
+              size: ($size | tonumber),
+              source_commit: $commit,
+              release_tag: $tag,
+              source_repository: $repo,
+              statement: "The BLUEWARD maintainers attest this SHA-256 as the launcher build for this version. This is a digest attestation made by the repository workflow; it is not a claim that GitHub Actions compiled the binary."
+            }' > predicate.json
+
+      - name: Create the attestation
+        id: attest
+        uses: actions/attest@v4
+        with:
+          subject-name: BLUEWARD.exe
+          subject-digest: sha256:${{ steps.subject.outputs.sha256 }}
+          predicate-type: ${{ env.PREDICATE_TYPE }}
+          predicate-path: predicate.json
+
+      - name: Upload the attestation bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: BLUEWARD-${{ steps.subject.outputs.version }}-attestation
+          path: ${{ steps.attest.outputs.bundle-path }}
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Confirm the attestation is stored
+        env:
+          DIGEST: sha256:${{ steps.subject.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4 5; do
+            count="$(gh api "repos/$GITHUB_REPOSITORY/attestations/$DIGEST" --jq '.attestations | length' 2>/dev/null || echo 0)"
+            if [[ "$count" -gt 0 ]]; then
+              echo "stored attestations for $DIGEST: $count"
+              exit 0
+            fi
+            sleep 3
+          done
+          echo "no attestation returned for $DIGEST"
+          exit 1
+
+      - name: Verify the attestation against the released asset
+        if: steps.subject.outputs.file != ''
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4 5; do
+            if gh attestation verify "${{ steps.subject.outputs.file }}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --predicate-type "$PREDICATE_TYPE" \
+              --signer-workflow "$GITHUB_REPOSITORY/$WORKFLOW_PATH"; then
+              exit 0
+            fi
+            sleep 3
+          done
+          exit 1
+
+      - name: Summary
+        if: always() && steps.subject.outputs.sha256 != ''
+        env:
+          VERSION: ${{ steps.subject.outputs.version }}
+          SHA256: ${{ steps.subject.outputs.sha256 }}
+          SIZE: ${{ steps.subject.outputs.size }}
+        run: |
+          {
+            echo "### BLUEWARD ${VERSION} attestation"
+            echo ""
+            echo "| Field | Value |"
+            echo "| --- | --- |"
+            echo "| File | BLUEWARD.exe |"
+            echo "| SHA-256 | \`${SHA256}\` |"
+            echo "| Size | ${SIZE} bytes |"
+            echo "| Predicate | \`${PREDICATE_TYPE}\` |"
+            echo ""
+            echo "Verify from a directory that contains the binary:"
+            echo ""
+            echo '```'
+            echo "gh attestation verify BLUEWARD.exe -R ${GITHUB_REPOSITORY} \\"
+            echo "  --predicate-type ${PREDICATE_TYPE} \\"
+            echo "  --signer-workflow ${GITHUB_REPOSITORY}/${WORKFLOW_PATH}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
