@@ -98,6 +98,7 @@ Config LoadConfig(const std::wstring& path) {
     config.gamePath = Widen(StringField(&document, "game_path", ""));
     config.language = StringField(&document, "language", "ru");
     config.telegramUrl = StringField(&document, "telegram_url", StringField(&document, "telegram", "REPLACE_ME"));
+    config.feedUrl = StringField(&document, "feed_url", "");
     config.video = BoolField(&document, "video", true);
     config.checkUpdates = BoolField(&document, "check_updates", true);
     const Json* window = document.Find("window");
@@ -131,6 +132,7 @@ bool SaveConfig(const std::wstring& path, const Config& config, std::string& err
     document.Set("game_path", Json::String(Narrow(config.gamePath)));
     document.Set("language", Json::String(config.language));
     document.Set("telegram_url", Json::String(config.telegramUrl));
+    document.Set("feed_url", Json::String(config.feedUrl));
     document.Set("video", Json::Bool(config.video));
     document.Set("check_updates", Json::Bool(config.checkUpdates));
     Json window = Json::Object();

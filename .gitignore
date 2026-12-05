@@ -39,6 +39,7 @@ temp/
 state/
 config.json
 install.json
+test-feed/
 
 # Editor
 .idea/

@@ -45,6 +45,18 @@ void RunConfigTests() {
         CHECK(!testutil::Exists(path + L".tmp"));
     }
     {
+        // Config round-trip keeps the optional test feed URL, and an empty value means GitHub.
+        const std::wstring path = testutil::Path(L"config-feed\\config.json");
+        CHECK(testutil::Write(path, "{\"feed_url\": \"http://127.0.0.1:8765/manifest.json\"}\n"));
+        const blueward::Config loaded = blueward::LoadConfig(path);
+        CHECK(loaded.feedUrl == "http://127.0.0.1:8765/manifest.json");
+        blueward::Config updated = loaded;
+        updated.feedUrl.clear();
+        std::string error;
+        CHECK(blueward::SaveConfig(path, updated, error));
+        CHECK(blueward::LoadConfig(path).feedUrl.empty());
+    }
+    {
         // T-013: a damaged file is renamed, defaults are used, no throw.
         const std::wstring path = testutil::Path(L"config-broken\\config.json");
         CHECK(testutil::Write(path, "{ this is not json"));

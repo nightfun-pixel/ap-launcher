@@ -337,6 +337,20 @@ bool IsAllowedPatchTarget(std::string_view target, std::string& why) { return Ta
 
 std::string UrlHost(std::string_view url) { return SplitUrl(url).host; }
 
+namespace {
+
+// A local test feed serves its archives from 127.0.0.1; the production path never does. The URL
+// still has to name a .zip, so a loopback manifest cannot smuggle in an arbitrary file.
+bool LoopbackArchiveUrl(std::string_view url) {
+    const std::string value(url);
+    std::string why;
+    if (!IsLoopbackUrl(value, why)) return false;
+    const std::string suffix = ".zip";
+    return value.size() > suffix.size() && value.compare(value.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+}  // namespace
+
 bool IsLoopbackUrl(const std::string& url, std::string& why) {
     const UrlParts parts = SplitUrl(url);
     if (!parts.valid) {
@@ -352,6 +366,21 @@ bool IsLoopbackUrl(const std::string& url, std::string& why) {
 
 bool IsCanonicalManifestUrl(std::string_view url) {
     return url == kFeedUrl;
+}
+
+bool IsAllowedFeedUrl(std::string_view url, std::string& why) {
+    const std::string value(url);
+    if (value == kFeedUrl) return true;
+    if (!IsLoopbackUrl(value, why)) {
+        why = "only the canonical GitHub latest manifest or a loopback test feed is allowed";
+        return false;
+    }
+    const std::string suffix = "/manifest.json";
+    if (value.size() <= suffix.size() || value.compare(value.size() - suffix.size(), suffix.size(), suffix) != 0) {
+        why = "the feed URL must end in /manifest.json";
+        return false;
+    }
+    return true;
 }
 
 bool IsCanonicalLauncherUrl(std::string_view url) {
@@ -395,9 +424,11 @@ bool IsCanonicalSuffixedDeltaUrl(std::string_view url, std::string_view revision
     return rest.substr(slash + 1) == std::string(tag) + "-delta.zip";
 }
 
-std::string ManifestUrlForRevision(std::string_view revision) {
+std::string ManifestUrlForRevision(std::string_view revision, std::string_view latestUrl) {
     if (!IsDigits(revision, 12)) return {};
-    std::string base = kFeedUrl;
+    std::string why;
+    if (!IsAllowedFeedUrl(latestUrl, why)) return {};
+    std::string base(latestUrl);
     const std::string suffix = "/manifest.json";
     if (base.size() <= suffix.size() || base.compare(base.size() - suffix.size(), suffix.size(), suffix) != 0) return {};
     base.resize(base.size() - suffix.size());
@@ -409,9 +440,11 @@ bool IsCanonicalManifestUrlForRevision(std::string_view url, std::string_view re
     return !expected.empty() && url == expected;
 }
 
-std::string ManifestUrlV2ForRevision(std::string_view revision) {
+std::string ManifestUrlV2ForRevision(std::string_view revision, std::string_view latestUrl) {
     if (!IsDigits(revision, 12)) return {};
-    std::string base = kFeedUrl;
+    std::string why;
+    if (!IsAllowedFeedUrl(latestUrl, why)) return {};
+    std::string base(latestUrl);
     const std::string suffix = "/manifest.json";
     if (base.size() <= suffix.size() || base.compare(base.size() - suffix.size(), suffix.size(), suffix) != 0) return {};
     base.resize(base.size() - suffix.size());
@@ -643,14 +676,16 @@ bool ParseManifest(std::string_view json, Manifest& out, std::string& error, std
     if (!patchUrl || !patchUrl->isString())
         return fail("E_NET_URL", FieldError("patch.url", "must be a string"));
     if (schemaVersion == 1) {
-        if (!IsCanonicalPatchUrl(patchUrl->asString(), manifest.patch.resourceRevision))
+        if (!IsCanonicalPatchUrl(patchUrl->asString(), manifest.patch.resourceRevision) &&
+            !LoopbackArchiveUrl(patchUrl->asString()))
             return fail("E_NET_URL", FieldError("patch.url", "must be the canonical tagged patch archive URL"));
     } else {
         const Json* mode = patch->Find("mode");
         if (!mode || !mode->isString() || mode->asString() != "delta")
             return fail("E_MANIFEST_SCHEMA", FieldError("patch.mode", "must be \"delta\""));
         if (!IsCanonicalDeltaUrl(patchUrl->asString(), manifest.patch.resourceRevision) &&
-            !IsCanonicalSuffixedDeltaUrl(patchUrl->asString(), manifest.patch.resourceRevision))
+            !IsCanonicalSuffixedDeltaUrl(patchUrl->asString(), manifest.patch.resourceRevision) &&
+            !LoopbackArchiveUrl(patchUrl->asString()))
             return fail("E_NET_URL", FieldError("patch.url", "must be the canonical tagged delta archive URL"));
         manifest.patch.delta = true;
 
@@ -660,7 +695,8 @@ bool ParseManifest(std::string_view json, Manifest& out, std::string& error, std
         const Json* fallbackUrl = fallback->Find("url");
         if (!fallbackUrl || !fallbackUrl->isString() ||
             (!IsCanonicalPatchUrl(fallbackUrl->asString(), manifest.patch.resourceRevision) &&
-             !IsCanonicalSuffixedPatchUrl(fallbackUrl->asString(), manifest.patch.resourceRevision)))
+             !IsCanonicalSuffixedPatchUrl(fallbackUrl->asString(), manifest.patch.resourceRevision) &&
+             !LoopbackArchiveUrl(fallbackUrl->asString())))
             return fail("E_NET_URL", FieldError("patch.fallback.url", "must be the canonical tagged patch archive URL"));
         manifest.patch.fallback.url = fallbackUrl->asString();
         if (!Hex64(fallback->Find("sha256"), manifest.patch.fallback.sha256))

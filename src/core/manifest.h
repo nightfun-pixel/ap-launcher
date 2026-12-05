@@ -112,6 +112,9 @@ std::string UrlHost(std::string_view url);
 
 bool IsCanonicalLauncherUrl(std::string_view url);
 bool IsCanonicalManifestUrl(std::string_view url);
+// The latest manifest may be the canonical GitHub URL, or a local test feed: a loopback address
+// ending in /manifest.json. No other host is accepted.
+bool IsAllowedFeedUrl(std::string_view url, std::string& why);
 bool IsCanonicalPatchUrl(std::string_view url, std::string_view revision);
 // The delta archive lives beside the full one: releases/download/patch-<rev>/patch-<rev>-delta.zip.
 bool IsCanonicalDeltaUrl(std::string_view url, std::string_view revision);
@@ -123,10 +126,11 @@ bool IsCanonicalSuffixedDeltaUrl(std::string_view url, std::string_view revision
 
 std::string ResolveUrl(std::string_view base, std::string_view relative);
 // The per-revision feed beside the latest manifest: .../releases/latest/download/manifest-<rev>.json.
-std::string ManifestUrlForRevision(std::string_view revision);
+// `latestUrl` is the configured feed (canonical or a loopback test feed).
+std::string ManifestUrlForRevision(std::string_view revision, std::string_view latestUrl = kFeedUrl);
 bool IsCanonicalManifestUrlForRevision(std::string_view url, std::string_view revision);
 // The delta document 0.1.10 asks for first: .../manifest-<rev>-v2.json.
-std::string ManifestUrlV2ForRevision(std::string_view revision);
+std::string ManifestUrlV2ForRevision(std::string_view revision, std::string_view latestUrl = kFeedUrl);
 bool IsCanonicalManifestUrlV2ForRevision(std::string_view url, std::string_view revision);
 int CompareVersions(std::string_view a, std::string_view b);  // 1.0.10 > 1.0.9
 

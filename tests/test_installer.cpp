@@ -233,11 +233,13 @@ void RunInstallerTests() {
             }
         }
         CHECK(blueward::CheckAfter(fixture.plan));
-        // The managed rule allows a follow-up check against the installed tree.
+        // A complete tree is reported as already installed, not as a gate failure; there is
+        // nothing to write and no managed update is needed.
         message.clear();
         managed = false;
-        CHECK(blueward::CheckBefore(fixture.plan, fixture.state, message, &code, &managed) == blueward::GateResult::Ok);
-        CHECK(managed);
+        CHECK(blueward::CheckBefore(fixture.plan, fixture.state, message, &code, &managed) ==
+              blueward::GateResult::AlreadyInstalled);
+        CHECK(!managed);
 
         blueward::InstallReport again;
         message.clear();
@@ -267,6 +269,135 @@ void RunInstallerTests() {
         CHECK(message == blueward::msg::FromUtf8(blueward::msg::kRestoreNone));
     }
     {
+        // A user who already installed this patch and presses «Обновить перевод» again: every
+        // target is the patch's own output, but the state folder is gone. The gate reports
+        // «Перевод уже установлен» and ApplyInstall writes nothing.
+        Fixture fixture;
+        CHECK_MSG(fixture.Build(L"install-after-no-state"), fixture.error);
+        CHECK(fixture.Install());
+        CHECK(blueward::RemoveFile(blueward::InstallStatePath(fixture.state)));
+        std::wstring message;
+        std::string code;
+        bool managed = false;
+        std::vector<blueward::TargetState> states;
+        CHECK(blueward::CheckBefore(fixture.plan, fixture.state, message, &code, &managed, &states) ==
+              blueward::GateResult::AlreadyInstalled);
+        CHECK(message.empty());
+        CHECK(!managed);
+        CHECK(states.size() == 5);
+        for (const blueward::TargetState state : states) CHECK(state == blueward::TargetState::After);
+
+        blueward::InstallReport report;
+        message.clear();
+        CHECK_MSG(blueward::ApplyInstall(fixture.plan, fixture.patch.zipPath, fixture.staging, fixture.state, fixture.backups,
+                                         Options(), report, message),
+                  blueward::Narrow(message));
+        CHECK(report.alreadyCurrent);
+        CHECK(report.installed == 5);
+        CHECK(report.code.empty());
+        CHECK(message == blueward::msg::FromUtf8(blueward::msg::kAlreadyInstalled));
+        CHECK(message == L"Перевод уже установлен");
+        CHECK(!blueward::HasInstallState(fixture.state));
+        CHECK(IndexEntries(fixture.state) == 5);  // the old index is untouched, no new backup was made
+        for (std::size_t i = 0; i < 5; ++i) CHECK(testutil::Read(fixture.patch.TargetPath(i)) == fixture.patch.after[i]);
+    }
+    {
+        // The same tree with install.json still present but every .apbak gone: the managed rule
+        // cannot prove the vanilla base, yet the files are exactly this patch. Not a SHA error.
+        Fixture fixture;
+        CHECK_MSG(fixture.Build(L"install-after-no-originals"), fixture.error);
+        CHECK(fixture.Install());
+        for (std::size_t i = 0; i < 5; ++i) CHECK(blueward::RemoveFile(fixture.Slot(i)));
+        std::wstring message;
+        std::string code;
+        bool managed = false;
+        CHECK(blueward::CheckBefore(fixture.plan, fixture.state, message, &code, &managed) ==
+              blueward::GateResult::AlreadyInstalled);
+        blueward::InstallReport report;
+        CHECK_MSG(blueward::ApplyInstall(fixture.plan, fixture.patch.zipPath, fixture.staging, fixture.state, fixture.backups,
+                                         Options(), report, message),
+                  blueward::Narrow(message));
+        CHECK(report.alreadyCurrent);
+        CHECK(message == blueward::msg::FromUtf8(blueward::msg::kAlreadyInstalled));
+    }
+    {
+        // Mixed before/after: four files already carry this patch and one was put back to vanilla.
+        // Only the vanilla one is written; the existing originals and the state stay valid.
+        Fixture fixture;
+        CHECK_MSG(fixture.Build(L"install-after-mixed"), fixture.error);
+        const std::wstring keptZip = fixture.root + L"\\patch-kept.zip";
+        CHECK(CopyFileW(fixture.patch.zipPath.c_str(), keptZip.c_str(), FALSE) != FALSE);
+        CHECK(fixture.Install());
+        CHECK(testutil::Write(fixture.patch.TargetPath(2), fixture.patch.before[2]));
+        std::wstring message;
+        std::string code;
+        std::vector<blueward::TargetState> states;
+        CHECK(blueward::CheckBefore(fixture.plan, fixture.state, message, &code, nullptr, &states) == blueward::GateResult::Ok);
+        CHECK(states.size() == 5);
+        CHECK(states[0] == blueward::TargetState::After);
+        CHECK(states[1] == blueward::TargetState::After);
+        CHECK(states[2] == blueward::TargetState::Before);
+        CHECK(states[3] == blueward::TargetState::After);
+        CHECK(states[4] == blueward::TargetState::After);
+        CHECK(testutil::Read(fixture.Slot(2)) == fixture.patch.before[2]);
+
+        blueward::InstallReport report;
+        message.clear();
+        CHECK_MSG(blueward::ApplyInstall(fixture.plan, keptZip, fixture.staging, fixture.state, fixture.backups,
+                                         Options(), report, message),
+                  blueward::Narrow(message));
+        CHECK(!report.alreadyCurrent);
+        CHECK(report.installed == 5);
+        for (std::size_t i = 0; i < 5; ++i) {
+            CHECK(testutil::Read(fixture.patch.TargetPath(i)) == fixture.patch.after[i]);
+            CHECK(testutil::Read(fixture.Slot(i)) == fixture.patch.before[i]);
+        }
+        message.clear();
+        code.clear();
+        CHECK_MSG(blueward::RestoreInstall(fixture.patch.gameDir, fixture.state, fixture.backups, [] { return false; }, message, &code),
+                  blueward::Narrow(message));
+        for (std::size_t i = 0; i < 5; ++i) CHECK(testutil::Read(fixture.patch.TargetPath(i)) == fixture.patch.before[i]);
+    }
+    {
+        // The target matches the translation recorded as `previous`: it is not the vanilla base.
+        // The gate must name the file and ask for the original back, not print a raw hash.
+        Fixture fixture;
+        CHECK_MSG(fixture.Build(L"install-after-previous"), fixture.error);
+        CHECK(fixture.Install());
+        Version v2;
+        std::string makeError;
+        CHECK_MSG(MakeVersion(fixture, "2026.11.28-9", 'p', v2, makeError), makeError);
+        std::wstring message;
+        CHECK_MSG(InstallVersion(fixture, v2, message), blueward::Narrow(message));
+
+        const std::wstring target = fixture.patch.TargetPath(1);
+        CHECK(testutil::Write(target, fixture.patch.after[1]));  // the first version's output
+        blueward::InstallPlan plan;
+        std::string error;
+        CHECK(blueward::BuildPlan(v2.manifest, fixture.patch.gameDir, plan, error));
+        std::wstring detail;
+        std::string code;
+        std::vector<blueward::TargetState> states;
+        CHECK(blueward::CheckBefore(plan, fixture.state, detail, &code, nullptr, &states) ==
+              blueward::GateResult::NeedsRestore);
+        const std::wstring name = blueward::BaseName(target);
+        CHECK_MSG(detail == blueward::msg::GateDetailPrevious(name), blueward::Narrow(detail));
+        CHECK(detail == L"Сначала верните оригинал: " + name + L" изменён другим переводом. Затем установите перевод заново.");
+        CHECK(detail.find(L"Сначала верните оригинал") == 0);
+        CHECK(detail.find(name) != std::wstring::npos);
+        CHECK(detail.find(blueward::Widen(fixture.patch.manifest.patch.files[1].sha256.substr(0, 12))) == std::wstring::npos);
+        CHECK(states.size() == 2);
+        CHECK(states[0] == blueward::TargetState::After);
+        CHECK(states[1] == blueward::TargetState::Previous);
+
+        blueward::InstallReport report;
+        message.clear();
+        CHECK(!blueward::ApplyInstall(plan, v2.zip, fixture.staging, fixture.state, fixture.backups, Options(), report, message));
+        CHECK(report.code == "E_VERSION_BEFORE");
+        CHECK_MSG(message == blueward::msg::GateDetailPrevious(name), blueward::Narrow(message));
+        CHECK(testutil::Read(target) == fixture.patch.after[1]);
+    }
+    {
         // T-066: a missing target produces the exact primary message and detail.
         Fixture fixture;
         CHECK(fixture.Build(L"install-gate-missing"));
@@ -285,25 +416,27 @@ void RunInstallerTests() {
         CHECK(IndexEntries(fixture.state) == 0);
     }
     {
-        // T-067, T-068: hash and size mismatches, size checked before hashing.
+        // T-067, T-068: an unknown file is never overwritten; the gate names it and the action.
         Fixture fixture;
         CHECK(fixture.Build(L"install-gate-mismatch"));
         CHECK(testgame::Damage(fixture.patch.gameDir, 1, std::string(testgame::BeforeBody(1).size(), 'z')));
         std::wstring message;
         std::string code;
-        CHECK(blueward::CheckBefore(fixture.plan, fixture.state, message, &code) == blueward::GateResult::Mismatch);
+        CHECK(blueward::CheckBefore(fixture.plan, fixture.state, message, &code) == blueward::GateResult::NeedsRestore);
         const std::wstring basename = blueward::BaseName(fixture.patch.TargetPath(1));
-        CHECK_MSG(message == blueward::msg::GateDetailHash(basename), blueward::Narrow(message));
+        CHECK_MSG(message == blueward::msg::GateDetailForeign(basename), blueward::Narrow(message));
+        CHECK(message == L"Файл " + basename + L" изменён неизвестным образом. Сначала верните оригинал, затем установите перевод заново.");
+        CHECK(message.find(basename) != std::wstring::npos);
+        CHECK(message.find(L"Сначала верните оригинал") != std::wstring::npos);
 
         Fixture sizeFixture;
         CHECK(sizeFixture.Build(L"install-gate-size"));
         const std::string original = testgame::BeforeBody(2);
         CHECK(testgame::Damage(sizeFixture.patch.gameDir, 2, original.substr(0, original.size() - 1)));
         message.clear();
-        CHECK(blueward::CheckBefore(sizeFixture.plan, sizeFixture.state, message, &code) == blueward::GateResult::Mismatch);
+        CHECK(blueward::CheckBefore(sizeFixture.plan, sizeFixture.state, message, &code) == blueward::GateResult::NeedsRestore);
         const std::wstring sizeBasename = blueward::BaseName(sizeFixture.patch.TargetPath(2));
-        CHECK_MSG(message == blueward::msg::GateDetailSize(sizeBasename, sizeFixture.plan.files[2].beforeSize, original.size() - 1),
-                  blueward::Narrow(message));
+        CHECK_MSG(message == blueward::msg::GateDetailForeign(sizeBasename), blueward::Narrow(message));
     }
     {
         // T-064, T-069: Gate A at 3075915 uses M_VERSION with no detail.
@@ -466,7 +599,7 @@ void RunInstallerTests() {
         CHECK(!blueward::ApplyInstall(fixture.plan, fixture.patch.zipPath, fixture.staging, fixture.state, fixture.backups, Options(),
                                       report, message));
         CHECK(report.code == "E_VERSION_BEFORE");
-        CHECK_MSG(message == RevisionMessage(L"3273853") + L" " + blueward::msg::GateDetailHash(blueward::BaseName(fixture.patch.TargetPath(1))),
+        CHECK_MSG(message == blueward::msg::GateDetailForeign(blueward::BaseName(fixture.patch.TargetPath(1))),
                   blueward::Narrow(message));
         CHECK(!blueward::HasInstallState(fixture.state));
         for (std::size_t i = 0; i < fixture.patch.before.size(); ++i) {

@@ -2,7 +2,7 @@
 
 # Test gaps
 
-The test matrix uses T-001…T-139 case numbers; the delta path adds D-01…D-03, the previous-version path P-01…P-04 and the old-launcher path O-01…O-03. The CTest suite (`build\blueward_tests.exe`, 2445 checks at the time of this edit) automates the mechanical part. A second binary, `build\blueward_legacy_tests.exe` (51 checks), compiles the real 0.1.9 parser and feed from `tests/old/` and checks what an installed launcher does with today's documents. This page lists what neither automates, so a green run is not read as full coverage.
+The test matrix uses T-001…T-139 case numbers; the delta path adds D-01…D-03, the previous-version path P-01…P-04 and the old-launcher path O-01…O-03. The CTest suite (`build\blueward_tests.exe`, 2547 checks at the time of this edit) automates the mechanical part. A second binary, `build\blueward_legacy_tests.exe` (51 checks), compiles the real 0.1.9 parser and feed from `tests/old/` and checks what an installed launcher does with today's documents. This page lists what neither automates, so a green run is not read as full coverage.
 
 ## Covered headlessly
 

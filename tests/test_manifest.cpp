@@ -420,6 +420,14 @@ void RunManifestTests() {
         CHECK(!blueward::IsAllowedDownloadUrl(fallback + "?x=1", why));
         CHECK(!blueward::IsAllowedDownloadUrl(blueward::ManifestUrlForRevision("abc"), why));
         CHECK(!blueward::IsAllowedDownloadUrl(blueward::ManifestUrlForRevision("1234567890123"), why));
+        // A local test feed is a loopback URL ending in /manifest.json; its siblings stay there.
+        const std::string localFeed = "http://127.0.0.1:8765/manifest.json";
+        CHECK(blueward::IsAllowedFeedUrl(blueward::kFeedUrl, why));
+        CHECK(blueward::IsAllowedFeedUrl(localFeed, why));
+        CHECK(!blueward::IsAllowedFeedUrl("https://evil.example/manifest.json", why));
+        CHECK(!blueward::IsAllowedFeedUrl("http://127.0.0.1:8765/feed.json", why));
+        CHECK(blueward::ManifestUrlForRevision("3330236", localFeed) == "http://127.0.0.1:8765/manifest-3330236.json");
+        CHECK(blueward::ManifestUrlV2ForRevision("3330236", localFeed) == "http://127.0.0.1:8765/manifest-3330236-v2.json");
     }
     {
         // T-036: exact keys, duplicate keys, depth, BOM, invalid UTF-8.
@@ -515,6 +523,19 @@ void RunManifestTests() {
             CHECK(!manifest.patch.files[1].hasDelta);
             CHECK(manifest.patch.files[1].delta.size == 0);
         }
+
+        // A local acceptance feed rewrites both archives to loopback; the parser accepts that
+        // test-only form and the downloader already refuses every other non-GitHub host.
+        std::string local = DeltaManifest();
+        local = ReplaceFirst(local, "https://github.com/nightfun-pixel/ap-launcher/releases/download/patch-3273853/patch-3273853-delta.zip",
+                             "http://127.0.0.1:8765/patch-3273853-delta.zip");
+        local = ReplaceFirst(local, "https://github.com/nightfun-pixel/ap-launcher/releases/download/patch-3273853/patch-3273853.zip",
+                             "http://127.0.0.1:8765/patch-3273853.zip");
+        code.clear();
+        error.clear();
+        CHECK_MSG(blueward::ParseManifest(local, manifest, error, &code), error);
+        CHECK(manifest.patch.url == "http://127.0.0.1:8765/patch-3273853-delta.zip");
+        CHECK(manifest.patch.fallback.url == "http://127.0.0.1:8765/patch-3273853.zip");
 
         // Unknown codec or frame version is a typed refusal, not a full install.
         code.clear();

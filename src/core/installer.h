@@ -37,6 +37,9 @@ struct ResolvedFile {
     bool backupIndexed = true;
     DWORD attributes = FILE_ATTRIBUTE_NORMAL;
     bool committed = false;
+    // Gate B found this patch's exact output on disk before the transaction started: the file is
+    // left untouched, no backup is made for it, and a rollback must not try to restore it.
+    bool skipped = false;
 };
 
 // One payload of the translation that was on disk when the current one was installed.
@@ -113,10 +116,19 @@ bool SelectFullPatch(InstallPlan& plan, std::string& error);
 bool CheckGameRevision(const InstallPlan& plan, std::wstring& message, std::string* code = nullptr);
 // FR-15: when both are known, patch.game_version must equal the local client version.
 bool CheckGameVersion(const InstallPlan& plan, const std::wstring& localVersion, std::wstring& message);
-enum class GateResult { Ok, Missing, Mismatch };
+enum class GateResult { Ok, Missing, AlreadyInstalled, NeedsRestore };
+
+// Gate B's per-target classification. Before must be written; After already carries this patch's
+// output and is skipped; Previous matches a translation recorded in install.json and needs the
+// vanilla file back; Unknown matches neither identity and is never overwritten.
+enum class TargetState { Before, After, Previous, Unknown };
+
 // Gate B: size then SHA-256 for every target in manifest order, with the managed re-install rule.
+// `states`, when given, receives one classification per plan file. AlreadyInstalled means every
+// target is this patch's output; NeedsRestore means `detail` is the complete user-facing sentence
+// naming the file and the restore action.
 GateResult CheckBefore(const InstallPlan& plan, const std::wstring& stateRoot, std::wstring& detail, std::string* code = nullptr,
-                       bool* usedManaged = nullptr);
+                       bool* usedManaged = nullptr, std::vector<TargetState>* states = nullptr);
 bool CheckAfter(const InstallPlan& plan);
 
 bool UnpackAndVerify(const InstallPlan& plan, const std::wstring& zipPath, const std::wstring& stagingDir, std::string& error,

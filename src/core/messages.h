@@ -7,7 +7,7 @@
 namespace blueward::msg {
 
 inline constexpr const char* kRestoreNone = "Оригинал уже возвращён.";
-inline constexpr const char* kAlreadyInstalled = "Уже установлено";
+inline constexpr const char* kAlreadyInstalled = "Перевод уже установлен";
 inline constexpr const char* kGameRunning = "Закройте игру: AzurPromiliaJP.exe уже запущен.";
 inline constexpr const char* kLauncherRunning = "Закройте официальный лаунчер: AZUPRO_JP_Gamelauncher.exe уже запущен.";
 inline constexpr const char* kAbout = "Неофициальный фанатский инструмент. Не связан с Yostar или Manjuu.";
@@ -122,11 +122,15 @@ inline std::wstring NoPatchRow(const std::wstring& revision, bool resourcesPendi
 }
 
 inline std::wstring GateDetailMissing(const std::wstring& basename) { return L"Не найден файл: " + basename + L"."; }
-inline std::wstring GateDetailSize(const std::wstring& basename, unsigned long long expected, unsigned long long actual) {
-    return L"Не совпадает размер: " + basename + L" (ожидалось " + std::to_wstring(expected) + L" Б, получено " + std::to_wstring(actual) + L" Б).";
+// A target holds another translation's output (the installed version or the one it replaced), or
+// bytes that match no identity at all. The launcher never overwrites either: the vanilla file has
+// to come back first so the transaction starts from a known base.
+inline std::wstring GateDetailPrevious(const std::wstring& basename) {
+    return L"Сначала верните оригинал: " + basename + L" изменён другим переводом. Затем установите перевод заново.";
 }
-inline std::wstring GateDetailHash(const std::wstring& basename) { return L"Не совпадает SHA-256: " + basename + L"."; }
-inline std::wstring GateDetailChanged(const std::wstring& basename) { return L"Файл изменился во время установки: " + basename + L"."; }
+inline std::wstring GateDetailForeign(const std::wstring& basename) {
+    return L"Файл " + basename + L" изменён неизвестным образом. Сначала верните оригинал, затем установите перевод заново.";
+}
 
 inline std::wstring PreviousSnapshotBroken(const std::wstring& basename) {
     return L"Снимок предыдущей версии повреждён: " + basename + L". Файлы не изменены.";

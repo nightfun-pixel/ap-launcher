@@ -64,6 +64,14 @@ public:
     void TakeJobResult(JobResult* result);
     void TakeCheckResult();  // UI thread: read the feed check's fields
 
+    // The configured feed URL, or the canonical GitHub latest manifest when `feed_url` is empty or
+    // no longer passes the loopback-only test rule.
+    std::string FeedUrl() const {
+        if (config_.feedUrl.empty()) return kFeedUrl;
+        std::string why;
+        return IsAllowedFeedUrl(config_.feedUrl, why) ? config_.feedUrl : kFeedUrl;
+    }
+
     void PickGameFolder();
     void OpenGameFolder();
     void OpenLog();

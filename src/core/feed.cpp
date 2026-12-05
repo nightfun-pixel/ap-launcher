@@ -13,22 +13,6 @@ bool Digits(std::string_view value) {
     return true;
 }
 
-std::string SiblingManifest(std::string_view latestUrl, std::string_view revision) {
-    if (!Digits(revision)) return {};
-    const std::string suffix = "/manifest.json";
-    if (latestUrl.size() <= suffix.size() || latestUrl.compare(latestUrl.size() - suffix.size(), suffix.size(), suffix) != 0)
-        return {};
-    return std::string(latestUrl.substr(0, latestUrl.size() - suffix.size())) + "/manifest-" + std::string(revision) + ".json";
-}
-
-std::string SiblingManifestV2(std::string_view latestUrl, std::string_view revision) {
-    if (!Digits(revision)) return {};
-    const std::string suffix = "/manifest.json";
-    if (latestUrl.size() <= suffix.size() || latestUrl.compare(latestUrl.size() - suffix.size(), suffix.size(), suffix) != 0)
-        return {};
-    return std::string(latestUrl.substr(0, latestUrl.size() - suffix.size())) + "/manifest-" + std::string(revision) + "-v2.json";
-}
-
 bool FetchJson(HttpClient& http, const std::string& url, std::string& body, int& status, std::string& error) {
     body.clear();
     status = 0;
@@ -109,8 +93,8 @@ FeedStatus FetchFeed(HttpClient& http, std::string_view localRevision, FeedCheck
     }
     const bool latestUsable = !latestMissing && latest.patch.resourceRevision == localRevision;
 
-    const std::string v2Url = SiblingManifestV2(latestUrl, localRevision);
-    const std::string fallbackUrl = SiblingManifest(latestUrl, localRevision);
+    const std::string v2Url = ManifestUrlV2ForRevision(localRevision, latestUrl);
+    const std::string fallbackUrl = ManifestUrlForRevision(localRevision, latestUrl);
     if (v2Url.empty() || fallbackUrl.empty()) {
         out.errorCode = "E_MANIFEST_SCHEMA";
         error = "the latest manifest URL does not end in /manifest.json";

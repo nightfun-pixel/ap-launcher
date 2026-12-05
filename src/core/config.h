@@ -18,6 +18,9 @@ struct Config {
     std::wstring gamePath;
     std::string language = "ru";
     std::string telegramUrl = "REPLACE_ME";  // the placeholder disables the header link
+    // Empty means kFeedUrl (GitHub latest). A local test feed must be a loopback URL ending in
+    // /manifest.json; anything else is ignored at start.
+    std::string feedUrl;
     bool video = true;
     bool checkUpdates = true;
     WindowPlacement window;

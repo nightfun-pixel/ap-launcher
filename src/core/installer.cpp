@@ -80,6 +80,7 @@ Json FileJson(const ResolvedFile& file, bool journal) {
         entry.Set("backup", Json::String(Narrow(file.backupPath)));
         entry.Set("backup_reused", Json::Bool(file.backupReused));
         entry.Set("backup_indexed", Json::Bool(file.backupIndexed));
+        entry.Set("already_installed", Json::Bool(file.skipped));
         entry.Set("committed", Json::Bool(file.committed));
     } else {
         entry.Set("installed_sha256", Json::String(file.sha256));
@@ -186,9 +187,11 @@ bool ParseFileEntry(const Json& entry, bool journal, const std::wstring& stateRo
     if (journal) {
         const Json* reused = entry.Find("backup_reused");
         const Json* indexed = entry.Find("backup_indexed");
+        const Json* skipped = entry.Find("already_installed");
         const Json* committed = entry.Find("committed");
         file.backupReused = reused && reused->type() == Json::Type::Bool && reused->asBool();
         file.backupIndexed = !(indexed && indexed->type() == Json::Type::Bool) || indexed->asBool();
+        file.skipped = skipped && skipped->type() == Json::Type::Bool && skipped->asBool();
         file.committed = committed && committed->type() == Json::Type::Bool && committed->asBool();
     }
     if (file.beforeSize == 0 || file.size == 0 || !IsSha256Hex(file.beforeSha256) || !IsSha256Hex(file.sha256)) {
@@ -592,6 +595,11 @@ bool Rollback(const InstallState& state, const std::wstring& stateRoot, const st
     for (auto it = state.files.rbegin(); it != state.files.rend(); ++it) {
         const ResolvedFile& file = *it;
         std::string hash;
+        if (file.skipped && FileExists(file.targetPath) && Sha256File(file.targetPath, hash) && hash == file.sha256) {
+            // This file was already the patch's output before the transaction and was never touched.
+            RemoveFile(file.targetPath + L".blueward-new");
+            continue;
+        }
         if (FileExists(file.targetPath) && Sha256File(file.targetPath, hash) && hash == file.beforeSha256) {
             RemoveFile(file.targetPath + L".blueward-new");
             continue;
@@ -828,54 +836,78 @@ bool CheckGameVersion(const InstallPlan& plan, const std::wstring& localVersion,
     return false;
 }
 
-GateResult CheckBefore(const InstallPlan& plan, const std::wstring& stateRoot, std::wstring& detail, std::string* code, bool* usedManaged) {
+GateResult CheckBefore(const InstallPlan& plan, const std::wstring& stateRoot, std::wstring& detail, std::string* code, bool* usedManaged,
+                       std::vector<TargetState>* states) {
     detail.clear();
     if (code) *code = "E_VERSION_BEFORE";
     if (usedManaged) *usedManaged = false;
+    if (states) states->clear();
     InstallState managed;
     std::string managedStatus, managedError;
     const bool managedValid = HasInstallState(stateRoot) &&
                               ReadStateFile(InstallStatePath(stateRoot), managed, managedStatus, managedError, stateRoot) &&
                               IsSamePath(managed.gameRoot, plan.gameDir);
+    bool allAfter = true;
     for (const ResolvedFile& file : plan.files) {
         const std::wstring name = BaseName(file.targetPath);
         if (file.missing || !FileExists(file.targetPath)) {
+            if (states) states->push_back(TargetState::Unknown);
             detail = msg::GateDetailMissing(name);
             return GateResult::Missing;
         }
+        const std::uint64_t size = FileSize(file.targetPath);
+        std::string current;
+        const bool hashed = Sha256File(file.targetPath, current);
+        // Already this patch's exact output: leave the file alone and do not make a backup for it.
+        if (hashed && size == file.size && current == file.sha256) {
+            if (states) states->push_back(TargetState::After);
+            continue;
+        }
+        allAfter = false;
+        if (hashed && size == file.beforeSize && current == file.beforeSha256) {
+            if (states) states->push_back(TargetState::Before);
+            continue;
+        }
         bool reused = false;
+        bool installedOutput = false;
+        bool previousOutput = false;
         if (managedValid) {
             for (const ResolvedFile& entry : managed.files) {
                 if (entry.target != file.target) continue;
-                std::wstring slot;
-                std::string slotError;
-                const bool haveSlot =
-                    !entry.backupRel.empty() && ResolveOriginalsRelative(stateRoot, entry.backupRel, slot, slotError);
-                std::string current;
-                if (Sha256File(file.targetPath, current) && current == entry.sha256 &&
-                    ((haveSlot && BackupMatches(slot, file.beforeSize, file.beforeSha256)) ||
-                     BackupMatches(BackupPathFor(file.targetPath), file.beforeSize, file.beforeSha256))) {
-                    reused = true;
-                    if (usedManaged) *usedManaged = true;
+                installedOutput = hashed && current == entry.sha256;
+                if (installedOutput) {
+                    std::wstring slot;
+                    std::string slotError;
+                    const bool haveSlot =
+                        !entry.backupRel.empty() && ResolveOriginalsRelative(stateRoot, entry.backupRel, slot, slotError);
+                    // The disk holds the installed translation and its vanilla original is still in
+                    // the state folder: the supported managed update path, not an unknown file.
+                    reused = (haveSlot && BackupMatches(slot, file.beforeSize, file.beforeSha256)) ||
+                             BackupMatches(BackupPathFor(file.targetPath), file.beforeSize, file.beforeSha256);
                 }
                 break;
             }
-        }
-        if (reused) continue;
-        if (FileSize(file.targetPath) != file.beforeSize) {
-            detail = msg::GateDetailSize(name, file.beforeSize, FileSize(file.targetPath));
-            return GateResult::Mismatch;
-        }
-        {
-            std::string hash;
-            if (!Sha256File(file.targetPath, hash) || hash != file.beforeSha256) {
-                detail = msg::GateDetailHash(name);
-                return GateResult::Mismatch;
+            for (const PreviousFile& entry : managed.previous.files) {
+                if (_stricmp(entry.target.c_str(), file.target.c_str()) == 0 && hashed && current == entry.sha256)
+                    previousOutput = true;
             }
         }
+        if (reused) {
+            if (states) states->push_back(TargetState::Before);
+            if (usedManaged) *usedManaged = true;
+            continue;
+        }
+        if (installedOutput || previousOutput) {
+            if (states) states->push_back(TargetState::Previous);
+            detail = msg::GateDetailPrevious(name);
+            return GateResult::NeedsRestore;
+        }
+        if (states) states->push_back(TargetState::Unknown);
+        detail = msg::GateDetailForeign(name);
+        return GateResult::NeedsRestore;
     }
     if (code) code->clear();
-    return GateResult::Ok;
+    return allAfter ? GateResult::AlreadyInstalled : GateResult::Ok;
 }
 
 bool CheckAfter(const InstallPlan& plan) {
@@ -945,6 +977,17 @@ bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const st
         return fail(revisionCode.c_str(), localMessage);
     }
 
+    // The tree may already be exactly this patch: a repeated press of «Обновить перевод», or a
+    // state folder that was lost while the game kept the installed files. This is not an error and
+    // does not need install.json; nothing is written.
+    if (CheckAfter(plan)) {
+        report.alreadyCurrent = true;
+        report.installed = static_cast<int>(plan.files.size());
+        message = msg::FromUtf8(msg::kAlreadyInstalled);
+        phase(InstallPhase::Done);
+        return true;
+    }
+
     InstallState existing;
     bool haveExisting = false;
     if (HasInstallState(stateRoot)) {
@@ -952,13 +995,6 @@ bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const st
         if (ReadStateFile(InstallStatePath(stateRoot), existing, status, readError, stateRoot) &&
             IsSamePath(existing.gameRoot, plan.gameDir)) {
             haveExisting = true;
-            if (CheckAfter(plan)) {
-                report.alreadyCurrent = true;
-                report.installed = static_cast<int>(plan.files.size());
-                message = msg::FromUtf8(msg::kAlreadyInstalled);
-                phase(InstallPhase::Done);
-                return true;
-            }
         }
     }
     // Installing over a different translation version keeps the one being replaced: its files are
@@ -983,7 +1019,16 @@ bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const st
 
     std::wstring detail;
     bool managed = false;
-    const GateResult gate = CheckBefore(plan, stateRoot, detail, &report.code, &managed);
+    std::vector<TargetState> states;
+    const GateResult gate = CheckBefore(plan, stateRoot, detail, &report.code, &managed, &states);
+    if (gate == GateResult::AlreadyInstalled) {
+        report.alreadyCurrent = true;
+        report.installed = static_cast<int>(plan.files.size());
+        message = msg::FromUtf8(msg::kAlreadyInstalled);
+        phase(InstallPhase::Done);
+        return true;
+    }
+    if (gate == GateResult::NeedsRestore) return fail("E_VERSION_BEFORE", detail);
     if (gate != GateResult::Ok) return fail("E_VERSION_BEFORE", GateText(Widen(plan.resourceRevision), detail));
     if (plan.deltaArchive && managed) return fail("E_DELTA_BASE", msg::FromUtf8(msg::kDeltaNeedsFull));
     if (running()) {
@@ -1039,20 +1084,25 @@ bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const st
     {
         std::wstring changedDetail;
         bool changedManaged = false;
-        if (CheckBefore(plan, stateRoot, changedDetail, &report.code, &changedManaged) != GateResult::Ok) {
+        std::vector<TargetState> changedStates;
+        const GateResult changed = CheckBefore(plan, stateRoot, changedDetail, &report.code, &changedManaged, &changedStates);
+        if (changed == GateResult::AlreadyInstalled) {
             DeleteTree(stagingDir);
             RemoveFile(zipPath);
-            std::wstring changedName;
-            for (const ResolvedFile& file : plan.files) {
-                std::string hash;
-                if (!FileExists(file.targetPath) || FileSize(file.targetPath) != file.beforeSize || !Sha256File(file.targetPath, hash) ||
-                    hash != file.beforeSha256) {
-                    changedName = BaseName(file.targetPath);
-                    break;
-                }
-            }
-            return fail("E_VERSION_BEFORE", GateText(Widen(plan.resourceRevision), msg::GateDetailChanged(changedName)));
+            report.alreadyCurrent = true;
+            report.installed = static_cast<int>(plan.files.size());
+            message = msg::FromUtf8(msg::kAlreadyInstalled);
+            phase(InstallPhase::Done);
+            return true;
         }
+        if (changed != GateResult::Ok) {
+            DeleteTree(stagingDir);
+            RemoveFile(zipPath);
+            return fail("E_VERSION_BEFORE", changed == GateResult::NeedsRestore
+                                                 ? changedDetail
+                                                 : GateText(Widen(plan.resourceRevision), changedDetail));
+        }
+        states = std::move(changedStates);
         if (plan.deltaArchive && changedManaged) {
             DeleteTree(stagingDir);
             RemoveFile(zipPath);
@@ -1115,11 +1165,31 @@ bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const st
     state.installedAt = IsoTimestamp();
     state.files = plan.files;
     state.previous = previous;
-    for (ResolvedFile& file : state.files) {
+    for (std::size_t i = 0; i < state.files.size(); ++i) {
+        ResolvedFile& file = state.files[i];
+        file.skipped = i < states.size() && states[i] == TargetState::After;
+        std::wstring slot;
         std::string slotError;
-        if (!OriginalsPath(stateRoot, plan.resourceRevision, file.target, file.backupPath, slotError) ||
+        if (file.skipped) {
+            // The file is already this patch's output. Keep the existing vanilla original when it
+            // is there; never copy the patched file into a backup slot as if it were the original.
+            if (!OriginalsPath(stateRoot, plan.resourceRevision, file.target, slot, slotError) ||
+                !BackupMatches(slot, file.beforeSize, file.beforeSha256)) {
+                file.backupPath.clear();
+                file.backupRel.clear();
+                continue;
+            }
+            file.backupPath = slot;
+            file.backupRel.clear();
+            if (!OriginalsRelative(plan.resourceRevision, file.target, file.backupRel, slotError))
+                return fail("E_MANIFEST_TARGET", L"Недопустимое имя файла для резервной копии: " + BaseName(file.targetPath) + L".");
+            file.backupReused = true;
+            continue;
+        }
+        if (!OriginalsPath(stateRoot, plan.resourceRevision, file.target, slot, slotError) ||
             !OriginalsRelative(plan.resourceRevision, file.target, file.backupRel, slotError))
             return fail("E_MANIFEST_TARGET", L"Недопустимое имя файла для резервной копии: " + BaseName(file.targetPath) + L".");
+        file.backupPath = slot;
     }
 
     const std::wstring journalDir = JournalName(backupsRoot);
@@ -1139,6 +1209,7 @@ bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const st
         createdTargets.clear();
     };
     for (ResolvedFile& file : state.files) {
+        if (file.skipped) continue;
         if (FileExists(file.backupPath)) {
             if (!BackupMatches(file.backupPath, file.beforeSize, file.beforeSha256)) {
                 bool complete = false;
@@ -1189,6 +1260,7 @@ bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const st
     std::string failureCode = "E_APPLY_COPY";
     for (std::size_t i = 0; i < state.files.size(); ++i) {
         ResolvedFile& file = state.files[i];
+        if (file.skipped) continue;
         if (running()) {
             failsRunning(message, report.code);
             failure = message;

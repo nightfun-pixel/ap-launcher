@@ -77,6 +77,15 @@ bool App::Init(HINSTANCE instance) {
     DeleteOldOnStart(exePath_);
 
     config_ = LoadConfig(DefaultConfigPath());
+    if (!config_.feedUrl.empty()) {
+        std::string why;
+        if (!IsAllowedFeedUrl(config_.feedUrl, why)) {
+            LogWarn(L"feed_url отклонён: " + Widen(why));
+            config_.feedUrl.clear();
+        } else {
+            LogInfo(L"feed: " + Widen(config_.feedUrl));
+        }
+    }
     if (config_.gamePath.empty() || !IsGameDir(config_.gamePath)) {
         const std::wstring detected = AutoDetectGameDir(CommonGameRoots(exeDir_));
         if (!detected.empty()) {
@@ -351,7 +360,8 @@ void App::StartInstall() {
     view_.progress = 0.0;
     ClearError();
     const std::wstring gameDir = config_.gamePath;
-    worker_ = std::thread([this, gameDir] {
+    const std::string feedUrl = FeedUrl();
+    worker_ = std::thread([this, gameDir, feedUrl] {
         auto* result = new JobResult();
         std::wstring message;
         std::string error;
@@ -363,7 +373,7 @@ void App::StartInstall() {
         } else {
             std::string code;
             FeedCheck feed;
-            const FeedStatus feedStatus = FetchFeed(http, Narrow(LocalResourceRevision(gameDir)), feed, error);
+            const FeedStatus feedStatus = FetchFeed(http, Narrow(LocalResourceRevision(gameDir)), feed, error, feedUrl);
             if (feedStatus == FeedStatus::Error) {
                 result->code = feed.errorCode.empty() ? "E_NET" : feed.errorCode;
                 message = L"Не удалось получить список обновлений: " + Widen(error);
@@ -385,7 +395,13 @@ void App::StartInstall() {
                     std::wstring detail;
                     bool managed = false;
                     const GateResult gate = CheckBefore(plan, stateDir_, detail, &code, &managed);
-                    if (gate != GateResult::Ok) {
+                    if (gate == GateResult::AlreadyInstalled) {
+                        ok = true;
+                        message = msg::FromUtf8(msg::kAlreadyInstalled);
+                    } else if (gate == GateResult::NeedsRestore) {
+                        result->code = "E_VERSION_BEFORE";
+                        message = detail;
+                    } else if (gate != GateResult::Ok) {
                         result->code = "E_VERSION_BEFORE";
                         message = GateMessage(plan, detail);
                     } else if (plan.deltaArchive && managed && !SelectFullPatch(plan, error)) {
@@ -624,7 +640,8 @@ void App::StartSelfUpdate() {
     view_.status = ui::ActionStatus(ui::Action::SelfUpdate);
     view_.progress = 0.0;
     ClearError();
-    worker_ = std::thread([this] {
+    const std::string feedUrl = FeedUrl();
+    worker_ = std::thread([this, feedUrl] {
         auto* result = new JobResult();
         std::wstring message;
         std::string error;
@@ -633,7 +650,7 @@ void App::StartSelfUpdate() {
         std::string body;
         Manifest manifest;
         std::string code;
-        if (!FetchText(http, kFeedUrl, static_cast<std::size_t>(kManifestLimit), body, error)) {
+        if (!FetchText(http, feedUrl, static_cast<std::size_t>(kManifestLimit), body, error)) {
             result->code = "E_NET";
             message = L"Не удалось проверить обновление BLUEWARD: " + Widen(error);
         } else if (!ParseManifest(body, manifest, error, &code)) {
@@ -715,13 +732,14 @@ void App::CheckFeed(bool announce) {
         announceCheck_ = announce;
     }
     const std::wstring local = LocalResourceRevision(config_.gamePath);
+    const std::string feedUrl = FeedUrl();
     view_.feedChecking = true;
     if (window_) window_->Invalidate();
-    checkThread_ = std::thread([this, local] {
+    checkThread_ = std::thread([this, local, feedUrl] {
         WinHttpClient http;
         std::string error;
         FeedCheck feed;
-        const FeedStatus status = FetchFeed(http, Narrow(local), feed, error);
+        const FeedStatus status = FetchFeed(http, Narrow(local), feed, error, feedUrl);
         {
             std::lock_guard lock(checkLock_);
             checkOk_ = status != FeedStatus::Error;
