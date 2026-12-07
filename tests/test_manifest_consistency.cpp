@@ -303,11 +303,26 @@ void RunManifestConsistencyTests() {
         const char* badUrls[] = {
             "https://github.com/nightfun-pixel/ap-launcher/releases/download/repair-3330236/payload-0.zip",
             "https://github.com/nightfun-pixel/ap-launcher/releases/download/repair-3330236/payload-0",
-            "https://github.com/nightfun-pixel/ap-launcher/releases/download/repair-3330236/payload-0.hash",
         };
         for (const char* bad : badUrls) {
             CHECK(ParsesWithCode(WithRepair(manifestdoc::Build(spec), head + bad + tail), "E_MANIFEST_REPAIR"));
         }
+    }
+    {
+        // [CONTRACT-0.1.15] delta-manifest.hash is a real patch payload, so the repair pack and
+        // the synthesized repair entry use the same .hash asset name.
+        manifestdoc::Spec spec;
+        spec.schema = 1;
+        spec.files = 5;
+        const std::string entry = "{\"source\":\"" + manifestdoc::Source(0) +
+                                  "\",\"url\":\"https://github.com/nightfun-pixel/ap-launcher/releases/download/repair-3330236/payload-0.hash\"" +
+                                  ",\"sha256\":\"" + manifestdoc::Sha('a') + "\",\"size\":2048}";
+        blueward::Manifest parsed;
+        std::string code;
+        CHECK(Parses(WithRepair(manifestdoc::Build(spec), entry), parsed, code));
+        CHECK(code.empty());
+        CHECK(parsed.patch.repair.size() == 1);
+        if (!parsed.patch.repair.empty()) CHECK(parsed.patch.repair[0].url.ends_with(".hash"));
     }
     {
         // [CONTRACT] sha256 is lower-case 64 hex; size is 1..kPayloadSizeLimit.

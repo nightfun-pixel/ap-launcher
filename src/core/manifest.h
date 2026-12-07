@@ -113,7 +113,7 @@ bool IsAllowedPatchTarget(std::string_view target, std::string& why);
 // https + github.com + exact canonical path for the manifest, launcher, patch or repair archive.
 // A loopback address is accepted for the tests only.
 bool IsAllowedDownloadUrl(std::string_view url, std::string& why);
-// A repair asset: IsAllowedDownloadUrl plus a .r/.bytes/.assets file name.
+// A repair asset: IsAllowedDownloadUrl plus a .r/.bytes/.assets/.hash file name.
 bool IsAllowedRepairUrl(std::string_view url, std::string& why);
 // Redirects go only to github.com, objects.githubusercontent.com or
 // release-assets.githubusercontent.com (or loopback in tests), HTTPS, port 443, no userinfo, no

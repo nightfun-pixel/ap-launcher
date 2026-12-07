@@ -78,6 +78,7 @@ void RunFeedTests() {
         CHECK(check.launcher.version == "0.1.1");
         CHECK(check.patchManifest.patch.resourceRevision == "3273853");
         CHECK(check.patchManifest.patch.files.size() == 5);
+        CHECK(check.patchManifest.patch.repair.empty());
         const std::vector<loopback::Request> requests = server.Requests();
         CHECK(requests.size() == 3);
         if (requests.size() == 3) {
@@ -110,6 +111,7 @@ void RunFeedTests() {
         CHECK(check.launcher.version == "0.1.1");
         CHECK(check.patchManifest.patch.resourceRevision == "3273853");
         CHECK(check.patchManifest.patch.files.size() == 5);
+        CHECK(check.patchManifest.patch.repair.empty());
         const std::vector<loopback::Request> requests = server.Requests();
         CHECK(requests.size() == 3);
         if (requests.size() == 3) {
@@ -164,6 +166,18 @@ void RunFeedTests() {
         CHECK(check.patchManifest.patch.hasFallback);
         CHECK(check.patchManifest.patch.files[0].hasDelta);
         CHECK(check.patchManifest.patch.resourceRevision == "3273853");
+        CHECK(check.patchManifest.patch.repair.size() == check.patchManifest.patch.files.size());
+        for (std::size_t i = 0; i < check.patchManifest.patch.repair.size(); ++i) {
+            const blueward::PatchFile& file = check.patchManifest.patch.files[i];
+            const blueward::RepairEntry& repair = check.patchManifest.patch.repair[i];
+            CHECK(repair.source == file.source);
+            CHECK(repair.sha256 == file.beforeSha256);
+            CHECK(repair.size == file.beforeSize);
+            CHECK(repair.url == "https://github.com/nightfun-pixel/ap-launcher/releases/download/repair-3273853/" +
+                                     file.source);
+            std::string why;
+            CHECK(blueward::IsAllowedRepairUrl(repair.url, why));
+        }
         CHECK(server.Count() == 2);
         const std::vector<loopback::Request> requests = server.Requests();
         if (requests.size() == 2) CHECK(requests[1].Path() == "/latest/download/manifest-3273853-v2.json");

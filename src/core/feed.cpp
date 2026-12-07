@@ -13,6 +13,24 @@ bool Digits(std::string_view value) {
     return true;
 }
 
+// 0.1.13 rejects a schema-2 document that carries the `repair` key, so the published v2 stays
+// clean and the repair pack is addressed implicitly: every payload's pristine copy lives in the
+// `repair-<revision>` release under its source name, with the before identity already in
+// patch.files[].  An explicit repair array (if a future document carries one) always wins.
+void AddImplicitRepair(Manifest& manifest) {
+    if (manifest.schema != 2 || !manifest.patch.repair.empty()) return;
+    const std::string prefix = "https://github.com/nightfun-pixel/ap-launcher/releases/download/repair-" +
+                               manifest.patch.resourceRevision + "/";
+    for (const PatchFile& file : manifest.patch.files) {
+        RepairEntry entry;
+        entry.source = file.source;
+        entry.url = prefix + file.source;
+        entry.sha256 = file.beforeSha256;
+        entry.size = file.beforeSize;
+        manifest.patch.repair.push_back(std::move(entry));
+    }
+}
+
 bool FetchJson(HttpClient& http, const std::string& url, std::string& body, int& status, std::string& error) {
     body.clear();
     status = 0;
@@ -141,6 +159,7 @@ FeedStatus FetchFeed(HttpClient& http, std::string_view localRevision, FeedCheck
             out.status = FeedStatus::Error;
             return out.status;
         }
+        if (patch.schema == 2) AddImplicitRepair(patch);
         out.patchManifest = std::move(patch);
         out.status = FeedStatus::Available;
         return out.status;

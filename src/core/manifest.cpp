@@ -551,12 +551,12 @@ bool IsAllowedRepairUrl(std::string_view url, std::string& why) {
     if (!IsAllowedDownloadUrl(url, why)) return false;
     const UrlParts parts = SplitUrl(url);
     std::string path = LowerAscii(parts.path);
-    for (const char* suffix : {".r", ".bytes", ".assets"}) {
+    for (const char* suffix : {".r", ".bytes", ".assets", ".hash"}) {
         const std::string ending(suffix);
         if (path.size() > ending.size() && path.compare(path.size() - ending.size(), ending.size(), ending) == 0)
             return true;
     }
-    why = "a repair URL must name a .r, .bytes or .assets asset";
+    why = "a repair URL must name a .r, .bytes, .assets or .hash asset";
     return false;
 }
 
