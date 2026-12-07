@@ -31,6 +31,7 @@ std::wstring ActionStatus(Action action) {
         case Action::Launcher: return msg::FromUtf8(msg::kLauncherPatching);
         case Action::SelfUpdate: return msg::FromUtf8(msg::kSelfChecking);
         case Action::CheckFeed: return msg::FromUtf8(msg::kChecking);
+        case Action::Repair: return msg::FromUtf8(msg::kRepairing);
         case Action::Play: return L"Запускаю игру…";
         case Action::None: break;
     }
@@ -42,6 +43,7 @@ Action ActionFromError(const std::wstring& errorCode) {
     if (has(L"LAUNCHER")) return Action::Launcher;
     if (has(L"PREVIOUS")) return Action::Previous;
     if (has(L"SELFUPDATE")) return Action::SelfUpdate;
+    if (has(L"REPAIR")) return Action::Repair;
     if (has(L"RESTORE")) return Action::Restore;
     if (has(L"ROLLBACK")) return Action::Recover;
     if (has(L"FEED")) return Action::CheckFeed;
@@ -135,6 +137,8 @@ UiModel BuildMain(const AppView& view) {
             model.buttons.push_back({L"launcher", view.launcherOwned ? L"Вернуть лаунчер" : L"Перевести лаунчер",
                                      false, !busy});
         if (!view.error.empty()) {
+            if (view.errorCode == L"E_VERSION_BEFORE_REPAIRABLE")
+                model.buttons.push_back({L"repair", L"Скачать оригинал", false, true});
             model.buttons.push_back({L"copy", L"Скопировать ошибку", false, true});
             model.buttons.push_back({L"details", L"Показать полностью", false, true});
             model.buttons.push_back({L"retry", L"Повторить", false, true});

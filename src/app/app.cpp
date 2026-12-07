@@ -212,7 +212,11 @@ void App::PollProgress() {
     const unsigned long long done = done_.load(), total = total_.load();
     if (view_.job == ui::Job::Installing || view_.job == ui::Job::Checking) {
         view_.progress = total > 0 ? static_cast<double>(done) / static_cast<double>(total) : 0.0;
-        view_.status = PhaseStatus(phase);
+        if (lastAction_ == ui::Action::Repair)
+            view_.status = msg::FromUtf8(phase == static_cast<int>(InstallPhase::Verifying) ? msg::kRepairVerifying
+                                                                                            : msg::kRepairing);
+        else
+            view_.status = PhaseStatus(phase);
         if (phase == static_cast<int>(InstallPhase::Downloading) || phase == static_cast<int>(InstallPhase::Verifying) ||
             (total > 0 && (phase == static_cast<int>(InstallPhase::Extracting) || phase == static_cast<int>(InstallPhase::Installing)))) {
             view_.status += L" " + ui::FormatPercent(view_.progress);
@@ -399,11 +403,13 @@ void App::StartInstall() {
                         ok = true;
                         message = msg::FromUtf8(msg::kAlreadyInstalled);
                     } else if (gate == GateResult::NeedsRestore) {
-                        result->code = "E_VERSION_BEFORE";
+                        result->code = code.empty() ? "E_VERSION_BEFORE" : code;
                         message = detail;
                     } else if (gate != GateResult::Ok) {
                         result->code = "E_VERSION_BEFORE";
-                        message = GateMessage(plan, detail);
+                        // CheckGameRevision already refused a real mismatch above; a missing file
+                        // on this revision must not repeat the game-update sentence.
+                        message = gate == GateResult::Missing ? detail : GateMessage(plan, detail);
                     } else if (plan.deltaArchive && managed && !SelectFullPatch(plan, error)) {
                         result->code = "E_MANIFEST_SCHEMA";
                         message = L"Манифест не предлагает полный архив для обновления: " + Widen(error);
@@ -465,6 +471,114 @@ void App::StartInstall() {
             }
         }
         if (!ok && message.empty()) message = error.empty() ? L"Не удалось установить перевод." : Widen(error);
+        result->ok = ok;
+        result->message = message;
+        result->refresh = true;
+        if (window_ && window_->hwnd()) {
+            if (!PostMessageW(window_->hwnd(), kMsgJobDone, 0, reinterpret_cast<LPARAM>(result))) delete result;
+        } else {
+            delete result;
+        }
+    });
+    if (window_) window_->Invalidate();
+}
+
+void App::StartRepair() {
+    if (busy_) return;
+    lastAction_ = ui::Action::Repair;
+    if (!IsGameDir(config_.gamePath)) {
+        lastFailedAction_ = lastAction_;
+        SetError(msg::FromUtf8(msg::kGameInvalid));
+        if (window_) window_->Invalidate();
+        return;
+    }
+    if (GameProcessesRunning(IsProcessRunning)) {
+        lastFailedAction_ = lastAction_;
+        SetError(msg::FromUtf8(IsProcessRunning(kGameLauncherExe) ? msg::kLauncherRunning : msg::kGameRunning));
+        if (window_) window_->Invalidate();
+        return;
+    }
+    if (worker_.joinable()) worker_.join();
+    busy_ = true;
+    cancel_ = false;
+    phase_ = static_cast<int>(InstallPhase::Checking);
+    done_ = 0;
+    total_ = 0;
+    view_.job = ui::Job::Checking;
+    view_.status = ui::ActionStatus(ui::Action::Repair);
+    view_.progress = 0.0;
+    ClearError();
+    const std::wstring gameDir = config_.gamePath;
+    const std::string feedUrl = FeedUrl();
+    worker_ = std::thread([this, gameDir, feedUrl] {
+        auto* result = new JobResult();
+        std::wstring message;
+        std::string error;
+        bool ok = false;
+        WinHttpClient http;
+        if (GameProcessesRunning(IsProcessRunning)) {
+            result->code = IsProcessRunning(kGameLauncherExe) ? "E_LAUNCHER_RUNNING" : "E_GAME_RUNNING";
+            result->message = msg::FromUtf8(IsProcessRunning(kGameLauncherExe) ? msg::kLauncherRunning : msg::kGameRunning);
+        } else {
+            std::string code;
+            FeedCheck feed;
+            const FeedStatus feedStatus = FetchFeed(http, Narrow(LocalResourceRevision(gameDir)), feed, error, feedUrl);
+            if (feedStatus == FeedStatus::Error) {
+                result->code = feed.errorCode.empty() ? "E_NET" : feed.errorCode;
+                message = L"Не удалось получить список обновлений: " + Widen(error);
+            } else if (feedStatus == FeedStatus::NoPatch) {
+                result->code = "E_REPAIR_NONE";
+                message = msg::NoPatch(Widen(feed.localRevision));
+            } else {
+                InstallPlan plan;
+                if (!BuildPlan(feed.patchManifest, gameDir, plan, error)) {
+                    result->code = plan.errorCode.empty() ? "E_TARGET" : plan.errorCode;
+                    message = L"Не удалось найти файлы игры: " + Widen(error);
+                } else if (!CheckGameVersion(plan, ReadGameVersion(gameDir), message)) {
+                    result->code = "E_GAME_VERSION";
+                } else if (!CheckGameRevision(plan, message, &code)) {
+                    result->code = code;
+                } else {
+                    std::wstring detail;
+                    std::vector<TargetState> states;
+                    const GateResult gate = CheckBefore(plan, stateDir_, detail, &code, nullptr, &states);
+                    if (gate == GateResult::AlreadyInstalled) {
+                        ok = true;
+                        message = msg::FromUtf8(msg::kAlreadyInstalled);
+                    } else if (gate == GateResult::Ok) {
+                        ok = true;
+                        message = L"Файлы игры не требуют восстановления.";
+                    } else {
+                        const ResolvedFile* target = nullptr;
+                        for (std::size_t i = 0; i < states.size() && i < plan.files.size(); ++i) {
+                            if (states[i] == TargetState::Unknown) {
+                                target = &plan.files[i];
+                                break;
+                            }
+                        }
+                        if (!target || !FindRepair(plan, target->source)) {
+                            result->code = "E_REPAIR_NONE";
+                            message = detail;
+                        } else if (GameProcessesRunning(IsProcessRunning)) {
+                            result->code = IsProcessRunning(kGameLauncherExe) ? "E_LAUNCHER_RUNNING" : "E_GAME_RUNNING";
+                            message = msg::FromUtf8(IsProcessRunning(kGameLauncherExe) ? msg::kLauncherRunning : msg::kGameRunning);
+                        } else {
+                            const ProgressFn progress = [this](const char* progressPhase, std::uint64_t done, std::uint64_t total) {
+                                phase_ = std::strcmp(progressPhase, "verifying") == 0
+                                             ? static_cast<int>(InstallPhase::Verifying)
+                                             : static_cast<int>(InstallPhase::Downloading);
+                                done_ = done;
+                                total_ = total;
+                                return !cancel_.load();
+                            };
+                            ok = RepairFile(plan, *target, stateDir_, backupsDir_, http, progress, cancel_, message, &code);
+                            result->code = code;
+                        }
+                    }
+                }
+            }
+        }
+        if (!ok && message.empty()) message = error.empty() ? L"Не удалось восстановить оригинал." : Widen(error);
         result->ok = ok;
         result->message = message;
         result->refresh = true;
@@ -770,6 +884,7 @@ void App::RetryLastAction() {
         case ui::Action::SelfUpdate: StartSelfUpdate(); break;
         case ui::Action::CheckFeed: CheckFeed(true); break;
         case ui::Action::Play: StartGame(); break;
+        case ui::Action::Repair: StartRepair(); break;
         case ui::Action::Install:
         case ui::Action::None: StartInstall(); break;
     }

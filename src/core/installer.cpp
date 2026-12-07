@@ -11,6 +11,7 @@
 #include "core/errors.h"
 #include "core/fileio.h"
 #include "core/gamepath.h"
+#include "core/http.h"
 #include "core/json.h"
 #include "core/log.h"
 #include "core/messages.h"
@@ -400,6 +401,13 @@ std::wstring GateText(const std::wstring& revision, const std::wstring& detail) 
     return msg::RevisionUpdate(revision) + L" " + detail;
 }
 
+// A missing payload on a tree whose revision already equals the manifest is a damaged install,
+// not an outdated game: the "update the game" sentence would name the revision that is on disk.
+bool RevisionMismatch(const InstallPlan& plan) {
+    const std::wstring local = LocalResourceRevision(plan.gameDir);
+    return !local.empty() && local != Widen(plan.resourceRevision);
+}
+
 bool ReplaceWithNew(const std::wstring& target, const std::wstring& staged, const std::string& expectedSha, DWORD attributes,
                     std::string& error) {
     MakeDirs(ParentDir(target));
@@ -455,6 +463,96 @@ bool ReplaceWithPatched(const std::wstring& target, const std::wstring& deltaPat
 bool BackupMatches(const std::wstring& path, std::uint64_t size, const std::string& sha256) {
     std::string hash;
     return FileExists(path) && FileSize(path) == size && Sha256File(path, hash) && hash == sha256;
+}
+
+// Downloads one repair asset to `part`, reporting the same kind of progress phases as an install.
+// The caller deletes `part` on every failure; a size mismatch and a hash mismatch are distinct
+// codes because the publisher's repair pack is checked by identity, not by HTTP success.
+bool DownloadRepair(const RepairEntry& entry, const std::wstring& part, const std::wstring& name, HttpClient& http,
+                    const ProgressFn& progress, std::atomic<bool>& cancel, std::wstring& message, std::string& code) {
+    std::string why;
+    if (!IsAllowedRepairUrl(entry.url, why)) {
+        code = "E_REPAIR_URL";
+        message = msg::RepairUrl(name);
+        return false;
+    }
+    MakeDirs(ParentDir(part));
+    HANDLE file = CreateFileW(part.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        code = "E_REPAIR_DOWNLOAD";
+        message = msg::RepairDownload(name);
+        return false;
+    }
+    bool cancelled = false, failed = false, writeFailed = false;
+    std::uint64_t received = 0;
+    const HttpResult result = http.Get(
+        entry.url, {},
+        [&](const HttpResult& headers) {
+            if (cancel.load()) {
+                cancelled = true;
+                return false;
+            }
+            if (headers.status != 200) {
+                failed = true;
+                return false;
+            }
+            if (progress && !progress("repairing", 0, entry.size)) {
+                cancelled = true;
+                return false;
+            }
+            return true;
+        },
+        [&](const void* data, std::size_t size) {
+            if (cancel.load()) {
+                cancelled = true;
+                return false;
+            }
+            DWORD written = 0;
+            if (!WriteFile(file, data, static_cast<DWORD>(size), &written, nullptr) || written != size) {
+                writeFailed = true;
+                return false;
+            }
+            received += size;
+            if (progress && !progress("repairing", received, entry.size)) {
+                cancelled = true;
+                return false;
+            }
+            return true;
+        });
+    CloseHandle(file);
+    if (cancelled) {
+        RemoveFile(part);
+        code.clear();
+        message = msg::RepairCancelled();
+        return false;
+    }
+    if (writeFailed || failed || !result.completed || result.status != 200) {
+        RemoveFile(part);
+        code = "E_REPAIR_DOWNLOAD";
+        message = msg::RepairDownload(name);
+        return false;
+    }
+    if (FileSize(part) != entry.size) {
+        RemoveFile(part);
+        code = "E_REPAIR_SIZE";
+        message = msg::RepairSize(name);
+        return false;
+    }
+    if (progress && !progress("verifying", entry.size, entry.size)) {
+        RemoveFile(part);
+        code.clear();
+        message = msg::RepairCancelled();
+        return false;
+    }
+    std::string hash;
+    if (!Sha256File(part, hash) || hash != entry.sha256) {
+        RemoveFile(part);
+        code = "E_REPAIR_HASH";
+        message = msg::RepairHash(name);
+        return false;
+    }
+    code.clear();
+    return true;
 }
 
 bool SnapshotFileFor(const std::wstring& stateRoot, const std::string& snapshotRel, const std::string& target, std::wstring& out) {
@@ -703,6 +801,12 @@ bool InstalledVersion(const std::wstring& stateRoot, std::string& version, std::
     return true;
 }
 
+const RepairEntry* FindRepair(const InstallPlan& plan, std::string_view source) {
+    for (const RepairEntry& entry : plan.repair)
+        if (entry.source == source) return &entry;
+    return nullptr;
+}
+
 bool BuildPlan(const Manifest& manifest, const std::wstring& gameDir, InstallPlan& plan, std::string& error) {
     plan = {};
     error.clear();
@@ -723,6 +827,7 @@ bool BuildPlan(const Manifest& manifest, const std::wstring& gameDir, InstallPla
     plan.fallbackUrl = manifest.patch.fallback.url;
     plan.fallbackSha256 = manifest.patch.fallback.sha256;
     plan.fallbackSize = manifest.patch.fallback.size;
+    plan.repair = manifest.patch.repair;
     plan.gameDir = gameDir;
     plan.resRoot = ResRoot(gameDir);
     const std::wstring rootA = gameDir + L"\\" + kDataDir + L"\\.res";
@@ -903,7 +1008,13 @@ GateResult CheckBefore(const InstallPlan& plan, const std::wstring& stateRoot, s
             return GateResult::NeedsRestore;
         }
         if (states) states->push_back(TargetState::Unknown);
-        detail = msg::GateDetailForeign(name);
+        if (FindRepair(plan, file.source)) {
+            if (code) *code = "E_VERSION_BEFORE_REPAIRABLE";
+            detail = msg::GateDetailRepairable(name);
+        } else {
+            if (code) *code = "E_VERSION_BEFORE";
+            detail = msg::GateDetailForeign(name);
+        }
         return GateResult::NeedsRestore;
     }
     if (code) code->clear();
@@ -1028,7 +1139,15 @@ bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const st
         phase(InstallPhase::Done);
         return true;
     }
-    if (gate == GateResult::NeedsRestore) return fail("E_VERSION_BEFORE", detail);
+    if (gate == GateResult::NeedsRestore) {
+        const std::string gateCode = report.code.empty() ? "E_VERSION_BEFORE" : report.code;
+        return fail(gateCode.c_str(), detail);
+    }
+    if (gate == GateResult::Missing) {
+        // A missing file on the expected revision is a damaged tree; only a real revision
+        // mismatch adds the "update the game" sentence.
+        return fail("E_VERSION_BEFORE", RevisionMismatch(plan) ? GateText(Widen(plan.resourceRevision), detail) : detail);
+    }
     if (gate != GateResult::Ok) return fail("E_VERSION_BEFORE", GateText(Widen(plan.resourceRevision), detail));
     if (plan.deltaArchive && managed) return fail("E_DELTA_BASE", msg::FromUtf8(msg::kDeltaNeedsFull));
     if (running()) {
@@ -1098,9 +1217,13 @@ bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const st
         if (changed != GateResult::Ok) {
             DeleteTree(stagingDir);
             RemoveFile(zipPath);
-            return fail("E_VERSION_BEFORE", changed == GateResult::NeedsRestore
-                                                 ? changedDetail
-                                                 : GateText(Widen(plan.resourceRevision), changedDetail));
+            const std::string gateCode = changed == GateResult::NeedsRestore && !report.code.empty()
+                                             ? report.code
+                                             : "E_VERSION_BEFORE";
+            const bool detailOnly = changed == GateResult::NeedsRestore ||
+                                    (changed == GateResult::Missing && !RevisionMismatch(plan));
+            return fail(gateCode.c_str(), detailOnly ? changedDetail
+                                                     : GateText(Widen(plan.resourceRevision), changedDetail));
         }
         states = std::move(changedStates);
         if (plan.deltaArchive && changedManaged) {
@@ -1334,6 +1457,82 @@ bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const st
     message = msg::Installed(Widen(plan.patchVersion), Widen(state.installedAt));
     LogInfo(L"перевод установлен: " + Widen(plan.patchVersion) + L", файлов: " + std::to_wstring(report.installed));
     phase(InstallPhase::Done);
+    return true;
+}
+
+bool RepairFile(const InstallPlan& plan, const ResolvedFile& file, const std::wstring& stateRoot,
+                const std::wstring& backupsRoot, HttpClient& http, const ProgressFn& progress,
+                std::atomic<bool>& cancel, std::wstring& message, std::string* code) {
+    (void)backupsRoot;  // repairs never touch the journal; the state folder keeps the original
+    message.clear();
+    if (code) code->clear();
+    const std::wstring name = BaseName(file.targetPath.empty() ? Widen(file.target) : file.targetPath);
+    const RepairEntry* entry = FindRepair(plan, file.source);
+    if (!entry) {
+        if (code) *code = "E_REPAIR_NONE";
+        message = msg::RepairNone(name);
+        return false;
+    }
+    const std::wstring part = stateRoot + L"\\repair-" + Widen(file.source) + L".part";
+    std::string downloadCode;
+    if (!DownloadRepair(*entry, part, name, http, progress, cancel, message, downloadCode)) {
+        if (code) *code = downloadCode;
+        RemoveFile(part);
+        return false;
+    }
+
+    std::wstring slot;
+    std::string relative, pathError;
+    if (!OriginalsPath(stateRoot, plan.resourceRevision, file.target, slot, pathError) ||
+        !OriginalsRelative(plan.resourceRevision, file.target, relative, pathError)) {
+        RemoveFile(part);
+        if (code) *code = "E_REPAIR_WRITE";
+        message = msg::RepairWrite(name);
+        return false;
+    }
+    // The backup is the verified downloaded original, never the unknown bytes that were on disk.
+    if (!CopyFileAtomic(part, slot, pathError)) {
+        RemoveFile(part);
+        if (code) *code = "E_REPAIR_WRITE";
+        message = msg::RepairWrite(name) + L" " + Widen(pathError);
+        return false;
+    }
+    if (!BackupMatches(slot, entry->size, entry->sha256)) {
+        RemoveFile(part);
+        RemoveFile(slot);
+        if (code) *code = "E_REPAIR_HASH";
+        message = msg::RepairHash(name);
+        return false;
+    }
+    OriginalEntry original;
+    original.target = file.target;
+    original.stored = relative;
+    original.beforeSha256 = entry->sha256;
+    original.beforeSize = entry->size;
+    original.revision = plan.resourceRevision;
+    original.patchVersion = plan.patchVersion;
+    original.storedAt = IsoTimestamp();
+    original.origin = "repair";
+    std::string indexError;
+    if (!UpsertOriginal(stateRoot, original, indexError)) {
+        RemoveFile(part);
+        RemoveFile(slot);
+        if (code) *code = "E_REPAIR_WRITE";
+        message = msg::RepairWrite(name) + L" " + Widen(indexError);
+        return false;
+    }
+
+    std::string replaceError;
+    const bool replaced = ReplaceWithNew(file.targetPath, part, entry->sha256, file.attributes, replaceError);
+    RemoveFile(part);
+    if (!replaced) {
+        if (code) *code = "E_REPAIR_WRITE";
+        message = msg::RepairWrite(name) + L" " + Widen(replaceError);
+        return false;
+    }
+    if (code) code->clear();
+    message = msg::Repaired(name);
+    LogInfo(L"оригинал восстановлен из манифеста: " + name);
     return true;
 }
 

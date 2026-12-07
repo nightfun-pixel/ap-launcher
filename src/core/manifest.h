@@ -49,6 +49,15 @@ struct PatchFile {
     PatchDelta delta;
 };
 
+// A pristine copy of one payload for the "download the original" repair action. The identity is
+// the payload's before_sha256/before_size, so a repair writes the same bytes a vanilla client has.
+struct RepairEntry {
+    std::string source;  // payload source name, unique, same grammar as PatchFile::source
+    std::string url;     // canonical GitHub release asset, or loopback in tests
+    std::string sha256;  // lower-case hex of the pristine file
+    std::uint64_t size = 0;
+};
+
 // The full archive a schema-2 manifest offers when the base on disk is not the one the deltas were
 // built against (a managed re-install holds the previous translation's output there).
 struct PatchFallback {
@@ -68,6 +77,7 @@ struct PatchInfo {
     bool hasFallback = false;
     PatchFallback fallback;
     std::vector<PatchFile> files;
+    std::vector<RepairEntry> repair;  // optional in schema 1 and 2; empty when absent
 };
 
 struct Manifest {
@@ -100,9 +110,11 @@ bool ParseManifest(std::string_view json, Manifest& out, std::string& error, std
 // with at least two segments and no escape, reserved name, trailing dot or space.
 bool IsAllowedPatchTarget(std::string_view target, std::string& why);
 
-// https + github.com + exact canonical path for the manifest, launcher or patch archive.
+// https + github.com + exact canonical path for the manifest, launcher, patch or repair archive.
 // A loopback address is accepted for the tests only.
 bool IsAllowedDownloadUrl(std::string_view url, std::string& why);
+// A repair asset: IsAllowedDownloadUrl plus a .r/.bytes/.assets file name.
+bool IsAllowedRepairUrl(std::string_view url, std::string& why);
 // Redirects go only to github.com, objects.githubusercontent.com or
 // release-assets.githubusercontent.com (or loopback in tests), HTTPS, port 443, no userinfo, no
 // fragment. A signed query is allowed on a redirect target.

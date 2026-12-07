@@ -205,6 +205,7 @@ void LauncherWindow::Activate(const std::wstring& id) {
     else if (id == L"settings") app_->SetPage(view.page == ui::Page::Settings ? ui::Page::Main : ui::Page::Settings);
     else if (id == L"telegram") app_->OpenUrl(Widen(app_->Settings().telegramUrl));
     else if (id == L"install") app_->StartInstall();
+    else if (id == L"repair") app_->StartRepair();
     else if (id == L"restore") app_->StartRestore();
     else if (id == L"previous") app_->StartRestorePrevious();
     else if (id == L"play") app_->StartGame();

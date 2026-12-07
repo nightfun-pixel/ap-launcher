@@ -17,7 +17,7 @@ enum class Job { None, Checking, Installing, Restoring, Updating, Launcher };
 
 // The action a click started. App keeps the last one so "Повторить" can re-run exactly what
 // failed instead of guessing from an error-code substring.
-enum class Action { None, Install, Restore, Previous, Recover, Launcher, SelfUpdate, CheckFeed, Play };
+enum class Action { None, Install, Restore, Previous, Recover, Launcher, SelfUpdate, CheckFeed, Play, Repair };
 
 struct AppView {
     Page page = Page::Main;

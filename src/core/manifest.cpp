@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <initializer_list>
 #include <set>
 #include <utility>
 
@@ -146,6 +147,25 @@ bool ExactKeys(const Json& object, std::initializer_list<const char*> keys) {
     if (!object.isObject() || object.members().size() != keys.size()) return false;
     for (const char* key : keys)
         if (!object.Find(key)) return false;
+    return true;
+}
+
+// The same exact-key rule with an allowed optional key: every required key must be present, every
+// member must be one of required/optional, and the object may not repeat a key (HasDuplicateKeys
+// already refuses that for the whole document).
+bool ExactKeysWithOptional(const Json& object, std::initializer_list<const char*> keys,
+                           std::initializer_list<const char*> optional) {
+    if (!object.isObject()) return false;
+    for (const char* key : keys)
+        if (!object.Find(key)) return false;
+    for (const auto& member : object.members()) {
+        bool known = false;
+        for (const char* key : keys)
+            if (member.first == key) known = true;
+        for (const char* key : optional)
+            if (member.first == key) known = true;
+        if (!known) return false;
+    }
     return true;
 }
 
@@ -500,7 +520,43 @@ bool IsAllowedDownloadUrl(std::string_view url, std::string& why) {
             (IsCanonicalSuffixedPatchUrl(url, base) || IsCanonicalSuffixedDeltaUrl(url, base)))
             return true;
     }
+    // The repair pack lives in its own `repair-<revision>` release: one asset per payload. The
+    // asset name is checked separately by IsAllowedRepairUrl; here only the canonical release path
+    // and a single file name below it are allowed.
+    const std::string repairPrefix = repo.substr(host.size()) + "/releases/download/repair-";
+    if (path.rfind(repairPrefix, 0) == 0) {
+        const std::string_view rest = std::string_view(path).substr(repairPrefix.size());
+        const std::size_t slash = rest.find('/');
+        if (slash == std::string_view::npos || slash == 0) {
+            why = "the repair URL is not a tagged asset";
+            return false;
+        }
+        const std::string_view revision = rest.substr(0, slash);
+        if (!IsDigits(revision, 12)) {
+            why = "the repair release tag must be repair-<revision>";
+            return false;
+        }
+        const std::string_view asset = rest.substr(slash + 1);
+        if (asset.empty() || asset == "." || asset == ".." || asset.find('/') != std::string_view::npos) {
+            why = "a repair URL must name one file directly below its release tag";
+            return false;
+        }
+        return true;
+    }
     why = "only the canonical github.com https release URLs are allowed";
+    return false;
+}
+
+bool IsAllowedRepairUrl(std::string_view url, std::string& why) {
+    if (!IsAllowedDownloadUrl(url, why)) return false;
+    const UrlParts parts = SplitUrl(url);
+    std::string path = LowerAscii(parts.path);
+    for (const char* suffix : {".r", ".bytes", ".assets"}) {
+        const std::string ending(suffix);
+        if (path.size() > ending.size() && path.compare(path.size() - ending.size(), ending.size(), ending) == 0)
+            return true;
+    }
+    why = "a repair URL must name a .r, .bytes or .assets asset";
     return false;
 }
 
@@ -630,13 +686,17 @@ bool ParseManifest(std::string_view json, Manifest& out, std::string& error, std
         return fail("E_MANIFEST_SCHEMA", "launcher: must have exactly version, url, sha256, size");
     const Json* patch = document.Find("patch");
     if (schemaVersion == 1) {
-        if (!patch || !ExactKeys(*patch, {"version", "game_version", "resource_revision", "url", "sha256", "size", "files"}))
-            return fail("E_MANIFEST_SCHEMA", "patch: must have exactly version, game_version, resource_revision, url, sha256, size, files");
+        if (!patch || !ExactKeysWithOptional(*patch, {"version", "game_version", "resource_revision", "url", "sha256", "size", "files"},
+                                            {"repair"}))
+            return fail("E_MANIFEST_SCHEMA",
+                        "patch: must have exactly version, game_version, resource_revision, url, sha256, size, files and an optional repair");
     } else {
         if (!patch ||
-            !ExactKeys(*patch, {"version", "game_version", "resource_revision", "mode", "url", "sha256", "size", "fallback", "files"}))
+            !ExactKeysWithOptional(*patch,
+                                   {"version", "game_version", "resource_revision", "mode", "url", "sha256", "size", "fallback", "files"},
+                                   {"repair"}))
             return fail("E_MANIFEST_SCHEMA",
-                        "patch: must have exactly version, game_version, resource_revision, mode, url, sha256, size, fallback, files");
+                        "patch: must have exactly version, game_version, resource_revision, mode, url, sha256, size, fallback, files and an optional repair");
     }
 
     Manifest manifest;
@@ -786,6 +846,43 @@ bool ParseManifest(std::string_view json, Manifest& out, std::string& error, std
         totalSize += file.size;
         if (totalSize > kArchiveSizeLimit) return fail("E_MANIFEST_SCHEMA", "the payloads exceed 2147483648 bytes");
         manifest.patch.files.push_back(std::move(file));
+    }
+
+    // patch.repair is optional in both schemas. Every entry names one payload and repeats that
+    // payload's before identity; the parser refuses any other shape before a repair can write.
+    if (const Json* repair = patch->Find("repair")) {
+        if (!repair->isArray()) return fail("E_MANIFEST_REPAIR", "patch.repair: must be an array");
+        std::vector<std::string> repairSources;
+        for (const Json& item : repair->items()) {
+            if (!item.isObject() || !ExactKeys(item, {"source", "url", "sha256", "size"}))
+                return fail("E_MANIFEST_REPAIR", "patch.repair[]: must have exactly source, url, sha256, size");
+            const Json* source = item.Find("source");
+            if (!source || !source->isString() || !IsPayloadSourceName(source->asString()))
+                return fail("E_MANIFEST_REPAIR", FieldError("patch.repair[].source", "must match [A-Za-z0-9][A-Za-z0-9._-]{0,63}"));
+            const std::string lowerSource = LowerAscii(source->asString());
+            if (std::find(repairSources.begin(), repairSources.end(), lowerSource) != repairSources.end())
+                return fail("E_MANIFEST_REPAIR", FieldError("patch.repair[].source", "is listed twice"));
+            repairSources.push_back(lowerSource);
+            const auto file = std::find_if(manifest.patch.files.begin(), manifest.patch.files.end(),
+                                           [&](const PatchFile& candidate) { return candidate.source == source->asString(); });
+            if (file == manifest.patch.files.end())
+                return fail("E_MANIFEST_REPAIR", FieldError("patch.repair[].source", "does not name a patch.files[] payload"));
+            RepairEntry entry;
+            entry.source = source->asString();
+            const Json* url = item.Find("url");
+            std::string why;
+            if (!url || !url->isString() || !IsAllowedRepairUrl(url->asString(), why))
+                return fail("E_MANIFEST_REPAIR", FieldError("patch.repair[].url", why.c_str()));
+            entry.url = url->asString();
+            if (!Hex64(item.Find("sha256"), entry.sha256))
+                return fail("E_MANIFEST_REPAIR", FieldError("patch.repair[].sha256", "must be 64 lower-case hex characters"));
+            if (!PositiveSize(item.Find("size"), 1, kPayloadSizeLimit, entry.size))
+                return fail("E_MANIFEST_REPAIR", FieldError("patch.repair[].size", "must be 1..1073741824"));
+            if (entry.sha256 != file->beforeSha256 || entry.size != file->beforeSize)
+                return fail("E_MANIFEST_REPAIR",
+                            FieldError("patch.repair[]", "must repeat the matching payload's before_sha256 and before_size"));
+            manifest.patch.repair.push_back(std::move(entry));
+        }
     }
     out = std::move(manifest);
     return true;

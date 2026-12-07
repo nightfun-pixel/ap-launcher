@@ -160,13 +160,31 @@ bool SpawnDetached(const std::wstring& exe, const std::wstring& arguments, std::
 bool ApplyUpdateFiles(const std::wstring& currentExe, const std::wstring& downloadedExe, const std::wstring& arguments,
                       const HandoffCallbacks& callbacks, std::string& error) {
     error.clear();
-    if (!FileExists(currentExe)) {
-        error = "the current launcher is missing";
-        return false;
-    }
     if (!FileExists(downloadedExe)) {
         error = "the downloaded launcher is missing";
         return false;
+    }
+    if (!FileExists(currentExe)) {
+        // The running image was moved or deleted after start. There is no file to rename, so place
+        // the downloaded build beside the original path under its own versioned name and start it.
+        const std::wstring name = BaseName(downloadedExe);
+        const std::wstring prefix = L"BLUEWARD-";
+        const std::wstring suffix = L".exe";
+        if (name.size() <= prefix.size() + suffix.size() || name.rfind(prefix, 0) != 0 ||
+            name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0) {
+            error = "the downloaded launcher is not named BLUEWARD-<version>.exe";
+            return false;
+        }
+        const std::wstring fallback = ParentDir(currentExe) + L"\\" + name;
+        if (!CopyWithVerify(downloadedExe, fallback, error)) return false;
+        if (callbacks.releaseMutex) callbacks.releaseMutex();
+        const bool spawned = callbacks.spawn ? callbacks.spawn(fallback) : SpawnDetached(fallback, arguments, error);
+        if (!spawned) {
+            if (callbacks.reacquireMutex) callbacks.reacquireMutex();
+            if (error.empty()) error = "cannot start the new launcher";
+            return false;
+        }
+        return true;
     }
     const std::wstring old = currentExe + L".old";
     const std::wstring fresh = currentExe + L".new";

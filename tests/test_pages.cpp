@@ -50,6 +50,30 @@ void RunPageTests() {
         CHECK(model.status == blueward::msg::FromUtf8(blueward::msg::kIdleNoGame));
     }
     {
+        // [CONTRACT] A repairable Unknown gets the "Скачать оригинал" button and the action maps
+        // to Repair. A plain E_VERSION_BEFORE has no repair button.
+        blueward::ui::AppView view;
+        view.hasGame = true;
+        view.localState = blueward::LocalState::Ready;
+        view.canInstall = true;
+        view.status = L"Проверяем файлы игры…";
+        view.error = L"Файл x.r изменён неизвестным образом.";
+        view.errorCode = L"E_VERSION_BEFORE_REPAIRABLE";
+        const blueward::ui::UiModel repairable = blueward::ui::BuildMain(view);
+        const blueward::ui::UiButton* repair = Find(repairable, L"repair");
+        CHECK(repair != nullptr);
+        CHECK(repair && repair->label == L"Скачать оригинал");
+        CHECK(repair && repair->enabled);
+        CHECK(blueward::ui::ActionFromError(L"E_VERSION_BEFORE_REPAIRABLE") == blueward::ui::Action::Repair);
+        CHECK(blueward::ui::ActionStatus(blueward::ui::Action::Repair) ==
+              blueward::msg::FromUtf8(blueward::msg::kRepairing));
+
+        view.errorCode = L"E_VERSION_BEFORE";
+        const blueward::ui::UiModel plain = blueward::ui::BuildMain(view);
+        CHECK(Find(plain, L"repair") == nullptr);
+        CHECK(blueward::ui::ActionFromError(L"E_VERSION_BEFORE") != blueward::ui::Action::Repair);
+    }
+    {
         // T-019: 3075915 / missing targets -> NeedsGameUpdate and a disabled install button.
         blueward::ui::AppView view;
         view.hasGame = true;

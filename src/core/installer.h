@@ -9,6 +9,7 @@
 #include <atomic>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "core/baseline_state.h"
@@ -70,8 +71,12 @@ struct InstallPlan {
     std::uint64_t fallbackSize = 0;
     std::wstring gameDir, resRoot;
     std::vector<ResolvedFile> files;
+    std::vector<RepairEntry> repair;  // patch.repair, copied from the manifest
     std::string errorCode;
 };
+
+// The repair entry for `source`, or nullptr. Exact by payload source, as the manifest requires.
+const RepairEntry* FindRepair(const InstallPlan& plan, std::string_view source);
 
 struct InstallState {
     int schema = 1;
@@ -136,6 +141,15 @@ bool UnpackAndVerify(const InstallPlan& plan, const std::wstring& zipPath, const
 
 bool ApplyInstall(const InstallPlan& plan, const std::wstring& zipPath, const std::wstring& stagingDir, const std::wstring& stateRoot,
                   const std::wstring& backupsRoot, const InstallOptions& options, InstallReport& report, std::wstring& message);
+
+// Repair one Unknown target from the manifest's patch.repair entry: download the pristine bytes,
+// verify size and SHA-256 against the before identity, keep the verified file as the original
+// (.apbak plus index.json), then replace the target through the same `.blueward-new` path as an
+// install. The unknown bytes are never copied into the backup. Codes: E_REPAIR_NONE,
+// E_REPAIR_URL, E_REPAIR_DOWNLOAD, E_REPAIR_SIZE, E_REPAIR_HASH, E_REPAIR_WRITE.
+bool RepairFile(const InstallPlan& plan, const ResolvedFile& file, const std::wstring& stateRoot,
+                const std::wstring& backupsRoot, HttpClient& http, const ProgressFn& progress,
+                std::atomic<bool>& cancel, std::wstring& message, std::string* code = nullptr);
 
 bool RestoreInstall(const std::wstring& gameDir, const std::wstring& stateRoot, const std::wstring& backupsRoot, const RunningProbe& gameRunning,
                     std::wstring& message, std::string* code = nullptr);

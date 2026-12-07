@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(Blueward VERSION 0.1.13 LANGUAGES C CXX)
+project(Blueward VERSION 0.1.14 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -142,6 +142,7 @@ add_executable(blueward_tests
   tests/test_json.cpp
   tests/test_sha256.cpp
   tests/test_manifest.cpp
+  tests/test_manifest_consistency.cpp
   tests/test_delta.cpp
   tests/test_zip.cpp
   tests/test_http.cpp
@@ -150,6 +151,7 @@ add_executable(blueward_tests
   tests/test_gamepath.cpp
   tests/test_config.cpp
   tests/test_installer.cpp
+  tests/test_repair.cpp
   tests/test_self_update.cpp
   tests/test_single_instance.cpp
   tests/test_pages.cpp

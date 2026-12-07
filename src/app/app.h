@@ -49,6 +49,7 @@ public:
 
     void RefreshState();
     void StartInstall();
+    void StartRepair();
     void StartRestore();
     void StartRestorePrevious();
     void StartGame();

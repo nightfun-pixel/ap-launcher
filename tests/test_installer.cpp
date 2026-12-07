@@ -411,7 +411,33 @@ void RunInstallerTests() {
         CHECK(!blueward::ApplyInstall(fixture.plan, fixture.patch.zipPath, fixture.staging, fixture.state, fixture.backups, Options(), report,
                                       message));
         CHECK(report.code == "E_VERSION_BEFORE");
-        CHECK_MSG(message == RevisionMessage(L"3219598") + L" " + blueward::msg::GateDetailMissing(basename), blueward::Narrow(message));
+        // The local revision already equals the plan revision: no "update the game" sentence.
+        CHECK_MSG(message == blueward::msg::GateDetailMissing(basename), blueward::Narrow(message));
+        CHECK(message.find(L"обновите игру") == std::wstring::npos);
+        CHECK(!blueward::HasInstallState(fixture.state));
+        CHECK(IndexEntries(fixture.state) == 0);
+    }
+    {
+        // [CONTRACT] A missing target on an equal revision is a missing/damaged file report, not
+        // a game-update instruction. This is the explicit 0.1.14 case behind T-066.
+        Fixture fixture;
+        CHECK(fixture.Build(L"install-gate-missing-equal-revision", L"3219598"));
+        CHECK(fixture.plan.resourceRevision == "3219598");
+        std::wstring message;
+        std::string code;
+        CHECK(blueward::CheckGameRevision(fixture.plan, message, &code));
+        CHECK(code.empty());
+        const std::wstring missing = fixture.patch.TargetPath(4);
+        CHECK(blueward::RemoveFile(missing));
+        blueward::InstallReport report;
+        CHECK(!blueward::ApplyInstall(fixture.plan, fixture.patch.zipPath, fixture.staging, fixture.state, fixture.backups,
+                                      Options(), report, message));
+        CHECK(report.code == "E_VERSION_BEFORE");
+        const std::wstring basename = blueward::BaseName(missing);
+        CHECK_MSG(message == blueward::msg::GateDetailMissing(basename), blueward::Narrow(message));
+        CHECK(message.find(L"Не найден файл") == 0);
+        CHECK(message.find(L"обновите игру") == std::wstring::npos);
+        CHECK(message.find(L"Сначала обновите") == std::wstring::npos);
         CHECK(!blueward::HasInstallState(fixture.state));
         CHECK(IndexEntries(fixture.state) == 0);
     }
@@ -583,8 +609,10 @@ void RunInstallerTests() {
         CHECK(!blueward::ApplyInstall(fixture.plan, fixture.patch.zipPath, fixture.staging, fixture.state, fixture.backups, Options(),
                                       report, message));
         CHECK(report.code == "E_VERSION_BEFORE");
-        CHECK_MSG(message == RevisionMessage(L"3273853") + L" " + blueward::msg::GateDetailMissing(blueward::BaseName(missing)),
+        // Equal revision: the missing/damaged-file sentence stands alone, without a revision line.
+        CHECK_MSG(message == blueward::msg::GateDetailMissing(blueward::BaseName(missing)),
                   blueward::Narrow(message));
+        CHECK(message.find(L"обновите игру") == std::wstring::npos);
         for (std::size_t i = 0; i < fixture.patch.before.size(); ++i) {
             if (i == 2) continue;
             CHECK(testutil::Read(fixture.patch.TargetPath(i)) == fixture.patch.before[i]);

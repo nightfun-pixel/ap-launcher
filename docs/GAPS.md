@@ -2,7 +2,7 @@
 
 # Test gaps
 
-The test matrix uses T-001…T-139 case numbers; the delta path adds D-01…D-03, the previous-version path P-01…P-04 and the old-launcher path O-01…O-03. The CTest suite (`build\blueward_tests.exe`, 2547 checks at the time of this edit) automates the mechanical part. A second binary, `build\blueward_legacy_tests.exe` (51 checks), compiles the real 0.1.9 parser and feed from `tests/old/` and checks what an installed launcher does with today's documents. This page lists what neither automates, so a green run is not read as full coverage.
+The test matrix uses T-001…T-139 case numbers; the delta path adds D-01…D-03, the previous-version path P-01…P-04 and the old-launcher path O-01…O-03. The CTest suite (`build\blueward_tests.exe`, 2952 checks at the time of this edit) automates the mechanical part. A second binary, `build\blueward_legacy_tests.exe` (51 checks), compiles the real 0.1.9 parser and feed from `tests/old/` and checks what an installed launcher does with today's documents. This page lists what neither automates, so a green run is not read as full coverage.
 
 ## Covered headlessly
 
@@ -28,7 +28,10 @@ The test matrix uses T-001…T-139 case numbers; the delta path adds D-01…D-03
 | Process refusal, install, rollback, install state | T-090, T-091, T-094 (partial), T-096, T-099, T-102, T-103 |
 | Restore, idempotence, partial retry, running refusal | T-108, T-109, T-111, T-112, T-113 |
 | Previous-version snapshot over a managed install, restore round-trip and undo, rotation with three versions, size and SHA-256 refusal, running refusal, mid-swap rollback | P-01 (synthetic) |
-| Self-update versioning, handoff, rollback, cleanup | T-117, T-121, T-122, T-123 (partial) |
+| Self-update versioning, handoff, rollback, cleanup, missing-current-exe fallback | T-117, T-121, T-122, T-123 (partial), R-02 (synthetic callback) |
+| Unknown-file repair: repairable gate text/code, pristine `.apbak` identity, download/size/hash/write codes, cancel, locked target, repair-then-install | R-01 (loopback and synthetic tree) |
+| `patch.repair` schema 1/2 validation and the schema 1/schema 2 launcher block pair | R-03 (parser, publisher functions and fake `gh`) |
+| Repair-pack completeness: 39/39 sources, subset, duplicate, extra, 404, size and hash mismatch all refuse with `E_REPAIR_PACK` before upload; a v2 without repair needs no pack | R-04 (fake `gh` and real loopback HTTP) |
 | SHA-256 vectors and progress | T-131 |
 
 ## Not automated
@@ -64,6 +67,10 @@ The test matrix uses T-001…T-139 case numbers; the delta path adds D-01…D-03
 | D-01 | The real multi-megabyte delta archive (71 MB measured) applied to the live 3273853 tree | Only a committed 100-byte zstd frame against a 33 KB base is automated; a live run needs the game closed, an owner-approved backup and the published delta release. |
 | D-02 | Managed re-install switching to `patch.fallback` on a real previous output | The switch is tested against a synthetic `install.json` and full archive; the real 0.1.9 → 0.1.10 state is one data point, not a matrix. |
 | D-03 | Peak memory and disk during a 134 MB base patch | The 256 MiB window and 512 MiB base cap are code limits; no runtime measurement or low-memory machine run. |
+| R-01 | A live `repair-<revision>` release and a real 100+ MiB pristine payload download | The repair path is exercised over a loopback server with real sockets, size/hash failures and a locked `ReplaceFileW`; the published repair pack and a full-size game payload are not downloaded in the suite. |
+| R-02 | Deleting or moving the running launcher image in a real desktop session | The fallback to `BLUEWARD-<version>.exe` is tested with injected handoff callbacks and real files under `%TEMP%`; a real process whose own image is deleted after start is manual. |
+| R-03 | A live release whose schema 1 and `manifest-<revision>-v2.json` carry different launcher blocks | The publisher refuses the pair in `check_launcher_blocks_match` and in a fake-`gh` `publish_delta` test, including a wide v2 against Latest `manifest.json`; no real `gh` release is created to prove the refusal end to end. |
+| R-04 | A live `repair-<revision>` release with a real 39-asset pack and full-size payloads | Completeness and all refusal codes are tested with a fake `gh` release and a real loopback HTTP server; no real repair release or 100+ MiB download is published by this step. |
 | O-01 | A real 0.1.9 or 0.1.10 binary updating itself to 0.1.11 from the live feed | The parser and the feed code are the 0.1.9 originals compiled in `tests/old/`, but the self-update download, UAC handoff and restart are the current code, not the old process. |
 | O-02 | A live 0.1.9 client on the r16 revision | Only a loopback feed is used: the old feed is shown the new revision, the missing schema 1 sibling and a v2 document it never requests. The real client with the real feed is the acceptance run. |
 | O-03 | A 29-payload delta archive applied to the live game | The plan holds 29 files on a synthetic tree; the download, the zstd apply and the backup/rollback transaction have not run on a wide set. |

@@ -44,6 +44,8 @@ inline constexpr const char* kSelfChecking = "Проверяем обновле�
 inline constexpr const char* kSelfDownloading = "Скачиваем BLUEWARD…";
 inline constexpr const char* kSelfVerifying = "Проверяем BLUEWARD…";
 inline constexpr const char* kSelfHandoff = "Перезапускаем BLUEWARD…";
+inline constexpr const char* kRepairing = "Скачиваем оригинал…";
+inline constexpr const char* kRepairVerifying = "Проверяем оригинал…";
 inline constexpr const char* kUnfinished = "Незавершённая установка";
 inline constexpr const char* kUnknown = "неизвестна";
 inline constexpr const char* kLauncherPatching = "Переводим официальный лаунчер…";
@@ -131,6 +133,31 @@ inline std::wstring GateDetailPrevious(const std::wstring& basename) {
 inline std::wstring GateDetailForeign(const std::wstring& basename) {
     return L"Файл " + basename + L" изменён неизвестным образом. Сначала верните оригинал, затем установите перевод заново.";
 }
+// The manifest carries the pristine bytes for this payload, so the launcher can do what the old
+// sentence asked the user to do by hand: download the original.
+inline std::wstring GateDetailRepairable(const std::wstring& basename) {
+    return L"Файл " + basename + L" изменён неизвестным образом. Нажмите „Скачать оригинал“.";
+}
+inline std::wstring RepairNone(const std::wstring& basename) {
+    return L"Для файла " + basename + L" нет записи восстановления в манифесте.";
+}
+inline std::wstring RepairUrl(const std::wstring& basename) {
+    return L"Ссылка на оригинал файла " + basename + L" отклонена.";
+}
+inline std::wstring RepairDownload(const std::wstring& basename) {
+    return L"Не удалось скачать оригинал файла " + basename + L".";
+}
+inline std::wstring RepairSize(const std::wstring& basename) {
+    return L"Размер скачанного оригинала " + basename + L" не совпадает с манифестом.";
+}
+inline std::wstring RepairHash(const std::wstring& basename) {
+    return L"SHA-256 скачанного оригинала " + basename + L" не совпадает с манифестом.";
+}
+inline std::wstring RepairWrite(const std::wstring& basename) {
+    return L"Не удалось заменить файл " + basename + L" восстановленным оригиналом.";
+}
+inline std::wstring Repaired(const std::wstring& basename) { return L"Оригинал " + basename + L" восстановлен."; }
+inline std::wstring RepairCancelled() { return L"Восстановление отменено."; }
 
 inline std::wstring PreviousSnapshotBroken(const std::wstring& basename) {
     return L"Снимок предыдущей версии повреждён: " + basename + L". Файлы не изменены.";
